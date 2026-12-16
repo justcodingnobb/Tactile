@@ -109,9 +109,13 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(setup)
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window.hide();
+            if matches!(event, WindowEvent::Destroyed)
+                && window.label() == "main"
+                && let Some(state) = window.app_handle().try_state::<RuntimeState>()
+            {
+                state
+                    .live_enabled
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
             }
         })
         .invoke_handler(tauri::generate_handler![

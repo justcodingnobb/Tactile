@@ -15,7 +15,8 @@ use tactile_platform::secure_input::is_secure_input_enabled;
 use tactile_platform::{PlatformCapture, main_display_size, permission_granted};
 use tauri::{AppHandle, Emitter, Manager};
 
-const POLL_TIMEOUT: Duration = Duration::from_millis(25);
+const POLL_TIMEOUT_LIVE: Duration = Duration::from_millis(25);
+const POLL_TIMEOUT_BACKGROUND: Duration = Duration::from_millis(250);
 const IDLE_SLEEP: Duration = Duration::from_millis(100);
 const LIVE_INTERVAL: Duration = Duration::from_millis(40);
 const FLUSH_INTERVAL: Duration = Duration::from_secs(5);
@@ -204,7 +205,8 @@ impl Worker {
     }
 
     fn pump(&mut self, state: &RuntimeState) {
-        let events = match self.source.poll(POLL_TIMEOUT) {
+        let timeout = poll_timeout(state.live_enabled.load(Ordering::SeqCst));
+        let events = match self.source.poll(timeout) {
             Ok(events) => events,
             Err(error) => {
                 self.fail_source(state, error.to_string());
@@ -262,7 +264,7 @@ impl Worker {
             return;
         }
         self.last_live = Instant::now();
-        if !state.live_enabled.load(Ordering::SeqCst) {
+        if !state.live_enabled.load(Ordering::SeqCst) || !state.has_main_window() {
             return;
         }
         let pulse = lock(&state.capture).live.take();
@@ -297,7 +299,16 @@ impl Worker {
             let _ =
                 store.purge_minute_buckets(now - chrono::Duration::hours(MINUTE_RETENTION_HOURS));
             let _ = store.purge_hour_buckets(now - chrono::Duration::days(HOUR_RETENTION_DAYS));
+            let _ = store.checkpoint();
         }
+    }
+}
+
+fn poll_timeout(live_enabled: bool) -> Duration {
+    if live_enabled {
+        POLL_TIMEOUT_LIVE
+    } else {
+        POLL_TIMEOUT_BACKGROUND
     }
 }
 
@@ -360,5 +371,12 @@ mod tests {
         assert_eq!(backoff(1), RETRY_BASE);
         assert_eq!(backoff(2), RETRY_BASE * 2);
         assert_eq!(backoff(50), RETRY_MAX);
+    }
+
+    #[test]
+    fn poll_timeout_relaxes_when_backgrounded() {
+        assert_eq!(poll_timeout(true), POLL_TIMEOUT_LIVE);
+        assert_eq!(poll_timeout(false), POLL_TIMEOUT_BACKGROUND);
+        assert!(poll_timeout(false) > poll_timeout(true));
     }
 }

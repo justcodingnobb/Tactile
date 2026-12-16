@@ -19,6 +19,7 @@ pub fn flush(state: &RuntimeState) -> Result<bool, String> {
     };
     if let Some(pulse) = pulse
         && state.live_enabled.load(std::sync::atomic::Ordering::SeqCst)
+        && state.has_main_window()
     {
         let _ = state.app.emit(EVENT_LIVE, &pulse);
     }
@@ -35,7 +36,9 @@ pub fn flush(state: &RuntimeState) -> Result<bool, String> {
             capture.live.confirm_flushed(seq);
             drop(capture);
             state.clear_fault(FaultSource::Storage);
-            let _ = state.app.emit(EVENT_FLUSHED, seq);
+            if state.has_main_window() {
+                let _ = state.app.emit(EVENT_FLUSHED, seq);
+            }
             Ok(true)
         }
         Err(error) => {

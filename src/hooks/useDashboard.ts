@@ -159,6 +159,9 @@ export function useDashboard(request: StatsRequest, reloadKey: string) {
   useEffect(() => {
     let day = todayIso();
     const timer = window.setInterval(() => {
+      if (document.visibilityState !== "visible") {
+        return;
+      }
       const today = todayIso();
       if (today !== day) {
         day = today;

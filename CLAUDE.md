@@ -55,7 +55,7 @@ Live de-duplication: every `LivePulse` has a `seq`; `get_dashboard` returns `liv
 
 Backend → frontend events: `capture-status-changed`, `input-live` (`LivePulse`), `stats-flushed`, `settings-changed`.
 
-Window close hides to tray instead of quitting; only explicit exit (tray Quit) ends the process, and `RuntimeState::finalize` flushes on exit.
+Window close destroys the main webview so background capture runs without WebKit/WebView2 memory overhead; reopening (tray, Dock, shortcut, single-instance) recreates the window from `tauri.conf.json`. Only explicit exit (tray Quit) ends the process, and `RuntimeState::finalize` flushes and checkpoints the WAL on exit.
 
 ### Frontend (`src/`)
 

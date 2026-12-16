@@ -20,7 +20,7 @@ use tactile_core::models::{
 };
 use tactile_core::stats::range_for_preset;
 use tauri::menu::MenuItem;
-use tauri::{AppHandle, Emitter, Wry};
+use tauri::{AppHandle, Emitter, Manager, Wry};
 
 pub const EVENT_STATUS: &str = "capture-status-changed";
 pub const EVENT_LIVE: &str = "input-live";
@@ -137,6 +137,10 @@ impl RuntimeState {
         self.demo_mode.load(Ordering::SeqCst)
     }
 
+    pub fn has_main_window(&self) -> bool {
+        self.app.get_webview_window("main").is_some()
+    }
+
     pub fn current_status(&self) -> CaptureState {
         lock(&self.status).clone()
     }
@@ -187,7 +191,7 @@ impl RuntimeState {
         }
     }
 
-    /// Stops the worker and writes pending aggregates exactly once.
+    /// Stops the worker, writes pending aggregates and truncates the WAL once.
     pub fn finalize(&self) {
         if self.exiting.swap(true, Ordering::SeqCst) {
             return;
@@ -196,6 +200,8 @@ impl RuntimeState {
             use std::io::Write;
             let _ = writeln!(std::io::stderr(), "tactile: final flush failed: {error}");
         }
+        let _flush = lock(&self.flush_lock);
+        let _ = lock(&self.store).checkpoint();
     }
 
     pub fn attach_tray_pause(&self, item: MenuItem<Wry>) {
@@ -213,7 +219,9 @@ impl RuntimeState {
             changed
         };
         if changed {
-            let _ = self.app.emit(EVENT_STATUS, &next);
+            if self.has_main_window() {
+                let _ = self.app.emit(EVENT_STATUS, &next);
+            }
             self.sync_tray(next.status == CaptureStatus::Paused);
         }
     }

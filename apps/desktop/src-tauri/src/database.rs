@@ -59,6 +59,14 @@ impl Store {
         })
     }
 
+    /// Merges WAL pages back into the main database file and truncates the
+    /// sidecar so long-running background sessions keep disk usage compact.
+    pub fn checkpoint(&mut self) -> Result<(), StoreError> {
+        self.connection
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        Ok(())
+    }
+
     pub fn write_buckets(&mut self, buckets: &[AggregatedBucket]) -> Result<(), StoreError> {
         if buckets.is_empty() {
             return Ok(());
@@ -967,6 +975,26 @@ mod tests {
         let store = Store::open(&path).unwrap();
         fs::write(format!("{}-wal", path.display()), vec![0_u8; 4096]).unwrap();
         assert!(store.database_size() >= 4096);
+        drop(store);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn checkpoint_truncates_wal_sidecar() {
+        let directory = std::env::temp_dir().join(format!(
+            "tactile-wal-checkpoint-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("tactile.db");
+        let mut store = Store::open(&path).unwrap();
+        store.write_buckets(&[sample_bucket(12)]).unwrap();
+        store.checkpoint().unwrap();
+        let wal_size = fs::metadata(format!("{}-wal", path.display()))
+            .map(|meta| meta.len())
+            .unwrap_or(0);
+        assert_eq!(wal_size, 0);
         drop(store);
         fs::remove_dir_all(directory).unwrap();
     }
