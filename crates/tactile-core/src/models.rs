@@ -201,6 +201,13 @@ pub struct Coverage {
     pub minute_retention_hours: u64,
     pub hour_retention_days: u64,
     pub database_bytes: u64,
+    /// First and last local dates with recorded hourly detail in this range.
+    #[serde(default)]
+    pub hourly_start: Option<NaiveDate>,
+    #[serde(default)]
+    pub hourly_end: Option<NaiveDate>,
+    #[serde(default)]
+    pub hourly_partial: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

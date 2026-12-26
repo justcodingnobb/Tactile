@@ -1,5 +1,4 @@
 use crate::models::{ExportBundle, Heatmap, StatsSnapshot};
-use serde_json::json;
 
 pub fn build_json_export(bundle: &ExportBundle) -> Result<String, serde_json::Error> {
     serde_json::to_string_pretty(bundle)
@@ -102,83 +101,7 @@ fn csv_escape(value: &str) -> String {
 }
 
 pub fn demo_snapshot() -> StatsSnapshot {
-    serde_json::from_value(json!({
-        "range": {
-            "start_local_day": "2026-10-20",
-            "end_local_day": "2026-10-26"
-        },
-        "comparison_range": {
-            "start_local_day": "2026-10-13",
-            "end_local_day": "2026-10-19"
-        },
-        "totals": {
-            "distance_px": 12486730.0,
-            "distance_km": 12.48673,
-            "key_presses": 48219,
-            "shortcut_presses": 6842,
-            "shortcut_ratio": 0.1419,
-            "clicks": 9237,
-            "active_seconds": 119640,
-            "wheel_up": 4231.0,
-            "wheel_down": 3712.0,
-            "left_clicks": 6841,
-            "right_clicks": 1840,
-            "middle_clicks": 324,
-            "side1_clicks": 124,
-            "side2_clicks": 74,
-            "other_clicks": 34
-        },
-        "comparison": {
-            "distance_ratio": 0.183,
-            "key_ratio": 0.074,
-            "click_ratio": -0.032,
-            "active_ratio": 0.112
-        },
-        "series": [
-            {"date":"2026-10-20","distance_px":1624851.0,"key_presses":7240,"clicks":1338,"active_seconds":17430},
-            {"date":"2026-10-21","distance_px":1815800.0,"key_presses":7602,"clicks":1401,"active_seconds":18120},
-            {"date":"2026-10-22","distance_px":1728000.0,"key_presses":6362,"clicks":1214,"active_seconds":16800},
-            {"date":"2026-10-23","distance_px":2085412.0,"key_presses":8112,"clicks":1578,"active_seconds":19440},
-            {"date":"2026-10-24","distance_px":1512334.0,"key_presses":5960,"clicks":1102,"active_seconds":14890},
-            {"date":"2026-10-25","distance_px":1892178.0,"key_presses":7021,"clicks":1399,"active_seconds":17360},
-            {"date":"2026-10-26","distance_px":1828155.0,"key_presses":5922,"clicks":1205,"active_seconds":15600}
-        ],
-        "hourly": [
-            {"hour":0,"events":0,"active_seconds":0},{"hour":1,"events":0,"active_seconds":0},
-            {"hour":2,"events":0,"active_seconds":0},{"hour":3,"events":0,"active_seconds":0},
-            {"hour":4,"events":0,"active_seconds":0},{"hour":5,"events":0,"active_seconds":0},
-            {"hour":6,"events":120,"active_seconds":210},{"hour":7,"events":980,"active_seconds":1550},
-            {"hour":8,"events":2810,"active_seconds":3102},{"hour":9,"events":3400,"active_seconds":3480},
-            {"hour":10,"events":3120,"active_seconds":3390},{"hour":11,"events":2910,"active_seconds":3180},
-            {"hour":12,"events":680,"active_seconds":810},{"hour":13,"events":2200,"active_seconds":2680},
-            {"hour":14,"events":3290,"active_seconds":3420},{"hour":15,"events":3700,"active_seconds":3510},
-            {"hour":16,"events":3100,"active_seconds":3220},{"hour":17,"events":2100,"active_seconds":2360},
-            {"hour":18,"events":620,"active_seconds":740},{"hour":19,"events":420,"active_seconds":510},
-            {"hour":20,"events":180,"active_seconds":260},{"hour":21,"events":0,"active_seconds":0},
-            {"hour":22,"events":0,"active_seconds":0},{"hour":23,"events":0,"active_seconds":0}
-        ],
-        "keys": [
-            {"key_id":"space","label":"Space","count":6821},
-            {"key_id":"e","label":"E","count":4560},
-            {"key_id":"a","label":"A","count":3642},
-            {"key_id":"t","label":"T","count":3411},
-            {"key_id":"enter","label":"Enter","count":3129},
-            {"key_id":"r","label":"R","count":2960},
-            {"key_id":"s","label":"S","count":2650},
-            {"key_id":"shift","label":"Shift","count":2544},
-            {"key_id":"o","label":"O","count":2298},
-            {"key_id":"i","label":"I","count":2190}
-        ],
-        "buttons": [
-            {"button":"left","count":6841},
-            {"button":"right","count":1840},
-            {"button":"middle","count":324},
-            {"button":"side1","count":124},
-            {"button":"side2","count":74},
-            {"button":"other_side","count":34}
-        ],
-        "data_coverage": {"minute_retention_hours":48,"hour_retention_days":90,"database_bytes":2840000}
-    })).expect("demo snapshot fixture")
+    serde_json::from_str(include_str!("demo.json")).expect("demo snapshot fixture")
 }
 
 #[cfg(test)]

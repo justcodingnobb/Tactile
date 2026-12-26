@@ -1,4 +1,4 @@
-use chrono::{DateTime, Local, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, Local, NaiveDate, TimeZone, Timelike, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,6 +14,7 @@ const SCHEMA_VERSION: i64 = 4;
 /// Key id that older builds stored for the macOS globe/Fn key (keycode 179).
 const MISCOUNTED_FN_KEY: &str = "key_10b3";
 const HEATMAP_CELLS: usize = HEATMAP_COLUMNS * HEATMAP_ROWS;
+const HOUR_RETENTION_DAYS: i64 = 90;
 
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -74,7 +75,7 @@ impl Store {
         let tx = self.connection.transaction()?;
         for bucket in buckets {
             let timestamp = bucket.start_utc.timestamp();
-            let hour_timestamp = (timestamp / 3600) * 3600;
+            let hour_timestamp = local_hour_start(bucket.start_utc.with_timezone(&Local));
             let day_timestamp = local_midnight_utc(bucket.local_date);
             let key = (timestamp, bucket.local_date.to_string(), bucket.local_hour);
             tx.execute(
@@ -269,12 +270,47 @@ impl Store {
         let mut stats = summarize_buckets(&buckets, range, &previous);
         stats.hourly = self.hourly_points(range)?;
         stats.comparison_range = Some(previous_range);
-        stats.data_coverage = Some(Coverage {
-            minute_retention_hours: 48,
-            hour_retention_days: 90,
-            database_bytes: self.database_size(),
-        });
+        stats.data_coverage = Some(self.coverage(range, Utc::now())?);
         Ok(stats)
+    }
+
+    fn coverage(&self, range: &TimeRange, now: DateTime<Utc>) -> Result<Coverage, StoreError> {
+        // A day can retain a few hours after its earlier hours have expired.
+        // Compare per day so an old overcount cannot hide gaps on other days.
+        let (first, last, missing): (Option<String>, Option<String>, bool) =
+            self.connection.query_row(
+                "WITH rows AS (
+                    SELECT local_date, granularity = 'hour' AS is_hour,
+                           CASE granularity WHEN 'day' THEN 1 ELSE -1 END AS sign,
+                           active_seconds, key_presses,
+                           left_clicks + right_clicks + middle_clicks + side1_clicks +
+                           side2_clicks + other_clicks AS clicks
+                    FROM bucket_metrics
+                    WHERE granularity IN ('day', 'hour') AND local_date BETWEEN ?1 AND ?2
+                 ), days AS (
+                    SELECT local_date, MAX(is_hour) AS has_hour,
+                           SUM(sign * active_seconds) > 0 OR SUM(sign * key_presses) > 0
+                           OR SUM(sign * clicks) > 0 AS missing
+                    FROM rows GROUP BY local_date
+                 )
+                 SELECT MIN(CASE WHEN has_hour THEN local_date END),
+                        MAX(CASE WHEN has_hour THEN local_date END),
+                        COALESCE(MAX(NOT has_hour OR missing), 0)
+                 FROM days",
+                params![range.start_local_day.to_string(), range.end_local_day.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+        let cutoff = (now - chrono::Duration::days(HOUR_RETENTION_DAYS))
+            .with_timezone(&Local)
+            .date_naive();
+        Ok(Coverage {
+            minute_retention_hours: 48,
+            hour_retention_days: HOUR_RETENTION_DAYS as u64,
+            database_bytes: self.database_size(),
+            hourly_start: first.and_then(|day| day.parse().ok()),
+            hourly_end: last.and_then(|day| day.parse().ok()),
+            hourly_partial: range.start_local_day <= cutoff || missing,
+        })
     }
 
     fn stats_for_range(&self, range: &TimeRange) -> Result<Vec<AggregatedBucket>, StoreError> {
@@ -614,6 +650,11 @@ fn previous_range(range: &TimeRange) -> TimeRange {
     }
 }
 
+fn local_hour_start<Tz: TimeZone>(local: DateTime<Tz>) -> i64 {
+    // Keep the recorded offset, including half/quarter-hour zones and DST folds.
+    local.timestamp() - i64::from(local.minute() * 60 + local.second())
+}
+
 fn local_midnight_utc(date: NaiveDate) -> i64 {
     // Midnight can be skipped by a DST change; fall back to UTC midnight so the
     // day row still has a stable key instead of drifting with `now`.
@@ -824,6 +865,71 @@ mod tests {
                 ..Default::default()
             },
         }
+    }
+
+    #[test]
+    fn hour_keys_respect_fractional_offsets_and_repeated_hours() {
+        let local = |offset_minutes, hour, minute| {
+            chrono::FixedOffset::east_opt(offset_minutes * 60)
+                .unwrap()
+                .with_ymd_and_hms(2026, 10, 20, hour, minute, 0)
+                .unwrap()
+        };
+        for offset in [330, 345, -210] {
+            let first = local(offset, 8, 0);
+            assert_eq!(local_hour_start(local(offset, 8, 59)), first.timestamp());
+            assert_eq!(local_hour_start(local(offset, 9, 0)), first.timestamp() + 3600);
+        }
+        assert_ne!(
+            local_hour_start(local(-240, 1, 25)),
+            local_hour_start(local(-300, 1, 25))
+        );
+    }
+
+    #[test]
+    fn coverage_tracks_actual_dates_and_missing_hours_within_a_day() {
+        let mut store = Store::open_in_memory().unwrap();
+        let now = Utc.with_ymd_and_hms(2026, 10, 30, 12, 0, 0).unwrap();
+        let range = TimeRange {
+            start_local_day: sample_bucket(19).local_date,
+            end_local_day: sample_bucket(22).local_date,
+        };
+        let empty = store.coverage(&range, now).unwrap();
+        assert_eq!((empty.hourly_start, empty.hourly_end), (None, None));
+        assert!(!empty.hourly_partial);
+        let mut later = sample_bucket(20);
+        later.start_utc += chrono::Duration::hours(1);
+        later.local_hour += 1;
+        store.write_buckets(&[sample_bucket(20), later, sample_bucket(21), sample_bucket(23)]).unwrap();
+        let complete = store.coverage(&range, now).unwrap();
+        assert_eq!(complete.hourly_start, Some(sample_bucket(20).local_date));
+        assert_eq!(complete.hourly_end, Some(sample_bucket(21).local_date));
+        assert!(!complete.hourly_partial);
+
+        store.purge_hour_buckets(sample_bucket(20).start_utc + chrono::Duration::minutes(1)).unwrap();
+        let partial = store.coverage(&range, now).unwrap();
+        assert!(partial.hourly_partial);
+        assert_eq!(partial.hourly_start, complete.hourly_start);
+        assert_eq!(partial.hourly_end, complete.hourly_end);
+        store.purge_hour_buckets(sample_bucket(22).start_utc).unwrap();
+        let expired = store.coverage(&range, now).unwrap();
+        assert!(expired.hourly_partial);
+        assert_eq!((expired.hourly_start, expired.hourly_end), (None, None));
+        assert_eq!(store.stats(&range).unwrap().totals.key_presses, 60);
+    }
+
+    #[test]
+    fn retention_boundary_day_may_have_been_partially_purged() {
+        let store = Store::open_in_memory().unwrap();
+        let now = Utc.with_ymd_and_hms(2026, 10, 30, 12, 0, 0).unwrap();
+        let boundary = (now - chrono::Duration::days(90)).with_timezone(&Local).date_naive();
+        let mut range = TimeRange {
+            start_local_day: boundary,
+            end_local_day: now.with_timezone(&Local).date_naive(),
+        };
+        assert!(store.coverage(&range, now).unwrap().hourly_partial);
+        range.start_local_day = boundary.succ_opt().unwrap();
+        assert!(!store.coverage(&range, now).unwrap().hourly_partial);
     }
 
     #[test]

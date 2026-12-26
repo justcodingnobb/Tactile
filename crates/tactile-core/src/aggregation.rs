@@ -12,9 +12,38 @@ struct WorkingBucket {
     local_date: NaiveDate,
     local_hour: u8,
     metrics: BucketMetrics,
-    wheel_up_remainder: f64,
-    wheel_down_remainder: f64,
-    seen_active_second: Option<i64>,
+}
+
+/// Remainders belong to the input stream, independent of flush and pulse timing.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct WheelSteps {
+    date: Option<NaiveDate>,
+    up: f64,
+    down: f64,
+}
+
+impl WheelSteps {
+    pub(crate) fn count(&mut self, date: NaiveDate, delta: f64, unit: f64) -> f64 {
+        if !delta.is_finite() || delta == 0.0 {
+            return 0.0;
+        }
+        if self.date != Some(date) {
+            *self = Self {
+                date: Some(date),
+                ..Self::default()
+            };
+        }
+        let remainder = if delta > 0.0 {
+            &mut self.up
+        } else {
+            &mut self.down
+        };
+        // Sum raw deltas first so e.g. twelve 10-unit ticks reach 120 exactly.
+        let total = *remainder + delta.abs();
+        let steps = (total / unit).floor();
+        *remainder = total - steps * unit;
+        steps
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -23,6 +52,8 @@ pub struct AggregationState {
     last_position: Option<Point>,
     screen: (f64, f64),
     wheel_unit: f64,
+    wheel_steps: WheelSteps,
+    seen_active_second: Option<i64>,
     pending: Vec<AggregatedBucket>,
 }
 
@@ -33,16 +64,27 @@ impl AggregationState {
             last_position: None,
             screen: (screen_width.max(1.0), screen_height.max(1.0)),
             wheel_unit: if wheel_unit <= 0.0 { 1.0 } else { wheel_unit },
+            wheel_steps: WheelSteps::default(),
+            seen_active_second: None,
             pending: Vec::new(),
         }
     }
 
     pub fn ingest(&mut self, event: InputEvent, at: DateTime<Utc>) {
+        if matches!(event, InputEvent::SecureInputChanged { .. }) {
+            return;
+        }
+        self.ensure_bucket(at);
+        let bucket = self.current.as_mut().expect("bucket initialized");
+        let second = at.timestamp();
+        if self.seen_active_second != Some(second) {
+            self.seen_active_second = Some(second);
+            bucket.metrics.active_seconds += 1;
+        }
         match event {
             InputEvent::PointerMove { dx_dip, dy_dip } => {
-                let distance = (dx_dip * dx_dip + dy_dip * dy_dip).sqrt();
+                let distance = dx_dip.hypot(dy_dip);
                 if distance.is_finite() {
-                    let bucket = self.bucket_for(at);
                     bucket.metrics.distance_px += distance;
                 }
                 if let Some(last) = self.last_position.as_mut() {
@@ -54,11 +96,9 @@ impl AggregationState {
                         y: dy_dip,
                     });
                 }
-                self.mark_active(at);
             }
             InputEvent::ButtonDown { button, point } => {
                 let screen = self.screen;
-                let bucket = self.bucket_for(at);
                 match button {
                     PointerButton::Left => bucket.metrics.left_clicks += 1,
                     PointerButton::Right => bucket.metrics.right_clicks += 1,
@@ -75,26 +115,18 @@ impl AggregationState {
                     }
                     bucket.metrics.click_cells[index] += 1;
                 }
-                self.mark_active(at);
             }
             InputEvent::Wheel { delta_y } => {
-                let wheel_unit = self.wheel_unit;
-                let bucket = self.bucket_for(at);
+                let steps = self
+                    .wheel_steps
+                    .count(bucket.local_date, delta_y, self.wheel_unit);
                 if delta_y > 0.0 {
-                    let total = bucket.wheel_up_remainder + delta_y / wheel_unit;
-                    let whole = total.floor();
-                    bucket.wheel_up_remainder = total - whole;
-                    bucket.metrics.wheel_up += whole;
-                } else if delta_y < 0.0 {
-                    let total = bucket.wheel_down_remainder + (-delta_y / wheel_unit);
-                    let whole = total.floor();
-                    bucket.wheel_down_remainder = total - whole;
-                    bucket.metrics.wheel_down += whole;
+                    bucket.metrics.wheel_up += steps;
+                } else {
+                    bucket.metrics.wheel_down += steps;
                 }
-                self.mark_active(at);
             }
             InputEvent::KeyPress { key, shortcut, .. } => {
-                let bucket = self.bucket_for(at);
                 bucket.metrics.key_presses += 1;
                 if shortcut {
                     bucket.metrics.shortcut_presses += 1;
@@ -104,7 +136,6 @@ impl AggregationState {
                 } else {
                     bucket.metrics.keys.push((key.id, 1));
                 }
-                self.mark_active(at);
             }
             InputEvent::SecureInputChanged { .. } => {}
         }
@@ -117,6 +148,8 @@ impl AggregationState {
     pub fn reset_metrics(&mut self) {
         self.current = None;
         self.pending.clear();
+        self.seen_active_second = None;
+        self.wheel_steps = WheelSteps::default();
     }
 
     pub fn set_screen_size(&mut self, screen_width: f64, screen_height: f64) {
@@ -157,42 +190,24 @@ impl AggregationState {
         }
     }
 
-    fn mark_active(&mut self, at: DateTime<Utc>) {
-        let second = at.timestamp();
-        let bucket = self.bucket_for(at);
-        if bucket.seen_active_second != Some(second) {
-            bucket.seen_active_second = Some(second);
-            bucket.metrics.active_seconds += 1;
-        }
-    }
-
-    fn bucket_for(&mut self, at: DateTime<Utc>) -> &mut WorkingBucket {
-        let local = at.with_timezone(&Local);
-        let date = local.date_naive();
-        let hour = local.hour() as u8;
-        let minute_start = local
-            .with_second(0)
-            .and_then(|value| value.with_nanosecond(0))
-            .unwrap_or(local);
-        let start_utc = minute_start.with_timezone(&Utc);
-        let needs_new = self
+    fn ensure_bucket(&mut self, at: DateTime<Utc>) {
+        let minute = at.timestamp().div_euclid(60) * 60;
+        if self
             .current
             .as_ref()
-            .map(|bucket| bucket.start_utc != start_utc)
-            .unwrap_or(true);
-        if needs_new {
-            self.flush_current();
-            self.current = Some(WorkingBucket {
-                start_utc,
-                local_date: date,
-                local_hour: hour,
-                metrics: BucketMetrics::default(),
-                wheel_up_remainder: 0.0,
-                wheel_down_remainder: 0.0,
-                seen_active_second: None,
-            });
+            .is_some_and(|bucket| bucket.start_utc.timestamp() == minute)
+        {
+            return;
         }
-        self.current.as_mut().expect("bucket initialized")
+        self.flush_current();
+        // UTC minute boundaries remain unambiguous during a local DST fold.
+        let local = at.with_timezone(&Local);
+        self.current = Some(WorkingBucket {
+            start_utc: DateTime::from_timestamp(minute, 0).expect("valid minute"),
+            local_date: local.date_naive(),
+            local_hour: local.hour() as u8,
+            metrics: BucketMetrics::default(),
+        });
     }
 }
 
@@ -319,6 +334,39 @@ mod tests {
         }
         let bucket = state.drain().pop().unwrap();
         assert_eq!(bucket.metrics.active_seconds, 2);
+    }
+
+    #[test]
+    fn drains_preserve_activity_and_wheel_state_until_reset() {
+        let mut state = AggregationState::new(100.0, 100.0, WHEEL_UNIT);
+        for (second, seconds, steps) in [(5, 1, 0.0), (5, 0, 1.0), (6, 1, 0.0)] {
+            state.ingest(InputEvent::Wheel { delta_y: 60.0 }, utc(8, 0, second));
+            let metrics = state.drain().pop().unwrap().metrics;
+            assert_eq!(metrics.active_seconds, seconds);
+            assert_eq!(metrics.wheel_up, steps);
+        }
+        state.reset_metrics();
+        state.ingest(InputEvent::Wheel { delta_y: 60.0 }, utc(8, 0, 6));
+        let metrics = state.drain().pop().unwrap().metrics;
+        assert_eq!(metrics.active_seconds, 1);
+        assert_eq!(metrics.wheel_up, 0.0);
+    }
+
+    #[test]
+    fn wheel_steps_cross_minute_boundaries_but_not_days() {
+        let mut state = AggregationState::new(100.0, 100.0, WHEEL_UNIT);
+        for _ in 0..11 {
+            state.ingest(InputEvent::Wheel { delta_y: 10.0 }, utc(8, 0, 59));
+        }
+        state.ingest(InputEvent::Wheel { delta_y: 10.0 }, utc(8, 1, 0));
+        let buckets = state.drain();
+        assert_eq!(buckets.len(), 2);
+        assert_eq!(buckets[0].metrics.wheel_up, 0.0);
+        assert_eq!(buckets[1].metrics.wheel_up, 1.0);
+        let mut wheel = WheelSteps::default();
+        let date = local_day(2026, 10, 20);
+        assert_eq!(wheel.count(date, 60.0, WHEEL_UNIT), 0.0);
+        assert_eq!(wheel.count(date.succ_opt().unwrap(), 60.0, WHEEL_UNIT), 0.0);
     }
 
     #[test]
