@@ -78,6 +78,7 @@ export function KeyboardPage({
           <i />
           <span>{language === "zh" ? "多" : "More"}</span>
         </div>
+        <p className="fine-print">{t.keyboard.shortcutNote}</p>
       </section>
     </div>
   );

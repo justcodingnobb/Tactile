@@ -81,6 +81,7 @@ function Comparison({ experiment, language }: {
         </div>
       </div>
       <div className="experiment-notes">
+        {goal === "shortcuts" && <p>{zh ? "旧版可能把 Shift 输入字母等计入快捷键，跨版本对比时请留意。" : "Older versions could count Shift typing as shortcuts. This can affect comparisons across versions."}</p>}
         {!complete && <p>{zh ? "今天尚未结束，数据仍会变化。" : "Today is still in progress. Values may change."}</p>}
         {missing && <p>{zh ? "部分日期没有记录，仅统计有记录的日期。" : "Some dates have no data. Only recorded days count toward the values."}</p>}
         {noKeys && <p>{zh ? "有时段未记录击键，无法计算该时段的指标和变化。" : "A period has no keystrokes, so its value and the change are unavailable."}</p>}

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Play, Square, Trash2 } from "lucide-react";
 import { fullNumber, type Language } from "../lib/format";
 import { layoutFit, layouts } from "../lib/layoutFit";
@@ -128,7 +128,7 @@ export function LayoutFit({ stats, simulation, ...controls }: StudyControls & {
   const zh = language === "zh";
   const [choice, setChoice] = useState<Layout | null>(null);
   const selected = choice ?? simulation?.layout ?? "75";
-  const reports = layouts.map(layout => layoutFit(stats.keys, layout));
+  const reports = useMemo(() => layouts.map(layout => layoutFit(stats.keys, layout)), [stats.keys]);
   const current = reports.find(report => report.layout === selected)!;
   return (
     <div className="layout-fit">
