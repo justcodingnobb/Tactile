@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use tactile_core::capture::CaptureSource;
 use tactile_core::models::{CaptureStatus, RawInputEvent};
 use tactile_platform::secure_input::is_secure_input_enabled;
-use tactile_platform::{PlatformCapture, main_display_size, permission_granted};
+use tactile_platform::{CaptureGate, PlatformCapture, main_display_size, permission_granted};
 use tauri::{AppHandle, Emitter, Manager};
 
 const POLL_TIMEOUT_LIVE: Duration = Duration::from_millis(25);
@@ -54,11 +54,11 @@ pub fn spawn(app: AppHandle) {
 }
 
 fn supervise(app: AppHandle) {
+    let state = app.state::<RuntimeState>();
     loop {
-        let mut worker = Worker::new();
+        let mut worker = Worker::new(state.gate.clone());
         let outcome = catch_unwind(AssertUnwindSafe(|| worker.run(&app)));
         let _ = worker.source.stop();
-        let state = app.state::<RuntimeState>();
         match outcome {
             Ok(()) => return,
             Err(_) => {
@@ -75,7 +75,6 @@ fn supervise(app: AppHandle) {
 
 struct Worker {
     source: PlatformCapture,
-    gated: bool,
     permitted: Option<bool>,
     failures: u32,
     next_start: Instant,
@@ -88,11 +87,10 @@ struct Worker {
 }
 
 impl Worker {
-    fn new() -> Self {
+    fn new(gate: CaptureGate) -> Self {
         let now = Instant::now();
         Self {
-            source: PlatformCapture::new(),
-            gated: false,
+            source: PlatformCapture::with_gate(gate),
             permitted: None,
             failures: 0,
             next_start: now,
@@ -110,13 +108,14 @@ impl Worker {
         while !state.exiting.load(Ordering::SeqCst) {
             self.refresh_permission(&state);
             self.sync_secure_input(&state);
-            let gated = state.is_paused() || state.is_demo();
-            self.sync_gate(&state, gated);
-            self.ensure_running(&state, gated);
-            if self.source.is_running() && !gated {
+            self.ensure_running(&state);
+            if self.source.is_running() && !state.gate.is_paused() {
                 self.pump(&state);
             } else {
                 thread::sleep(IDLE_SLEEP);
+            }
+            if state.exiting.load(Ordering::SeqCst) {
+                break;
             }
             self.emit_live(&state);
             self.maintain(&state);
@@ -165,21 +164,7 @@ impl Worker {
         state.set_secure_input(secure);
     }
 
-    fn sync_gate(&mut self, state: &RuntimeState, gated: bool) {
-        if gated == self.gated {
-            return;
-        }
-        self.gated = gated;
-        let _ = self.source.set_paused(gated);
-        if !gated {
-            // Keys released and pointer moves during the pause were not seen.
-            let mut capture = lock(&state.capture);
-            capture.normalizer.reset_key_state();
-            capture.aggregation.reset_position();
-        }
-    }
-
-    fn ensure_running(&mut self, state: &RuntimeState, gated: bool) {
+    fn ensure_running(&mut self, state: &RuntimeState) {
         if self.source.is_running()
             || self.permitted != Some(true)
             || Instant::now() < self.next_start
@@ -188,7 +173,6 @@ impl Worker {
         }
         match self.source.start() {
             Ok(()) => {
-                let _ = self.source.set_paused(gated);
                 self.failures = 0;
                 state.clear_fault(FaultSource::Capture);
             }
@@ -206,7 +190,7 @@ impl Worker {
 
     fn pump(&mut self, state: &RuntimeState) {
         let timeout = poll_timeout(state.live_enabled.load(Ordering::SeqCst));
-        let events = match self.source.poll(timeout) {
+        let events = match self.source.poll_pending(timeout) {
             Ok(events) => events,
             Err(error) => {
                 self.fail_source(state, error.to_string());
@@ -222,7 +206,7 @@ impl Worker {
         {
             let mut guard = lock(&state.capture);
             let capture = &mut *guard;
-            for raw in events {
+            for raw in events.into_current() {
                 if let RawInputEvent::HookError { message } = raw {
                     hook_error = Some(message);
                     continue;

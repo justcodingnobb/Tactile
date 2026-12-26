@@ -5,7 +5,7 @@
 //! capture session is currently attached; detaching just stops forwarding.
 
 use crate::Shared;
-use crate::keymap::{is_windows_right_meta, rdev_key_character, rdev_key_code};
+use crate::keymap::{is_windows_right_meta, rdev_key_code};
 use std::collections::HashSet;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -57,6 +57,10 @@ fn listen_forever() {
     let mut pressed_keys = HashSet::new();
     let mut last_position: Option<Point> = None;
     let result = rdev::listen(move |event| {
+        let target = SESSION.lock().ok().and_then(|session| {
+            let shared = session.as_ref()?;
+            Some((shared.control.generation()?, shared.sender.clone()))
+        });
         // Always track state so modifiers and position stay correct across pauses.
         let raw = map_rdev_event(
             event,
@@ -64,12 +68,8 @@ fn listen_forever() {
             &mut pressed_keys,
             &mut last_position,
         );
-        let Some(raw) = raw else { return };
-        if let Ok(session) = SESSION.lock()
-            && let Some(shared) = session.as_ref()
-            && shared.control.accepts_events()
-        {
-            let _ = shared.sender.send(raw);
+        if let (Some((generation, sender)), Some(raw)) = (target, raw) {
+            let _ = sender.send((generation, raw));
         }
     });
     FAILED.store(true, Ordering::SeqCst);
@@ -77,9 +77,7 @@ fn listen_forever() {
         && let Ok(session) = SESSION.lock()
         && let Some(shared) = session.as_ref()
     {
-        let _ = shared.sender.send(RawInputEvent::HookError {
-            message: format!("{error:?}"),
-        });
+        shared.hook_error(format!("{error:?}"));
     }
 }
 
@@ -119,10 +117,9 @@ pub(crate) fn map_rdev_event(
         EventType::KeyPress(key) => {
             let is_repeat = !pressed_keys.insert(key);
             update_modifiers(key, true, held_modifiers);
-            let key_name = event.name.as_deref().and_then(key_character);
             Some(RawInputEvent::KeyDown {
                 code: rdev_key_code(key),
-                key: key_name.or_else(|| rdev_key_character(key)),
+                key: None,
                 modifiers: *held_modifiers,
                 is_repeat,
             })
@@ -136,16 +133,6 @@ pub(crate) fn map_rdev_event(
         }
         _ => None,
     }
-}
-
-#[cfg_attr(target_os = "macos", allow(dead_code))]
-pub(crate) fn key_character(name: &str) -> Option<char> {
-    let mut characters = name.chars();
-    let first = characters.next()?;
-    if characters.next().is_none() {
-        return Some(first);
-    }
-    None
 }
 
 #[cfg_attr(target_os = "macos", allow(dead_code))]

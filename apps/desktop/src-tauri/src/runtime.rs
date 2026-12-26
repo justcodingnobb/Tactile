@@ -19,6 +19,7 @@ use tactile_core::models::{
     AggregatedBucket, AppSettings, CaptureState, CaptureStatus, RangePreset, TimeRange,
 };
 use tactile_core::stats::range_for_preset;
+use tactile_platform::CaptureGate;
 use tauri::menu::MenuItem;
 use tauri::{AppHandle, Emitter, Manager, Wry};
 
@@ -54,14 +55,26 @@ pub struct CaptureData {
     pub retry_buckets: Vec<AggregatedBucket>,
 }
 
+impl CaptureData {
+    fn sync_gate(&mut self, gate: &CaptureGate, paused: bool) {
+        if gate.set_paused(paused) && paused {
+            for release in self.normalizer.release_pressed_keys() {
+                self.live.observe_raw(&release);
+            }
+            self.aggregation.reset_position();
+        }
+    }
+}
+
 pub struct RuntimeState {
     pub app: AppHandle,
     pub store: Mutex<Store>,
     pub capture: Mutex<CaptureData>,
     pub settings: Mutex<AppSettings>,
     pub flush_lock: Mutex<()>,
-    pub paused: AtomicBool,
-    pub demo_mode: AtomicBool,
+    pub gate: CaptureGate,
+    paused: AtomicBool,
+    demo_mode: AtomicBool,
     /// Dashboard visible: live pulses are only emitted while true.
     pub live_enabled: AtomicBool,
     pub secure_input: AtomicBool,
@@ -110,6 +123,7 @@ impl RuntimeState {
             }),
             settings: Mutex::new(settings),
             flush_lock: Mutex::new(()),
+            gate: CaptureGate::default(),
             paused: AtomicBool::new(false),
             demo_mode: AtomicBool::new(false),
             live_enabled: AtomicBool::new(false),
@@ -146,17 +160,29 @@ impl RuntimeState {
     }
 
     pub fn set_paused(&self, paused: bool) {
-        self.paused.store(paused, Ordering::SeqCst);
+        self.update_gate(|| self.paused.store(paused, Ordering::SeqCst));
         self.publish_status();
     }
 
     pub fn toggle_pause(&self) {
-        self.set_paused(!self.is_paused());
+        self.update_gate(|| self.paused.store(!self.is_paused(), Ordering::SeqCst));
+        self.publish_status();
     }
 
     pub fn set_demo(&self, enabled: bool) {
-        self.demo_mode.store(enabled, Ordering::SeqCst);
+        self.update_gate(|| self.demo_mode.store(enabled, Ordering::SeqCst));
         self.publish_status();
+    }
+
+    // Serialize every gate transition with batch validation and ingestion.
+    fn update_gate<T>(&self, update: impl FnOnce() -> T) -> T {
+        let mut capture = lock(&self.capture);
+        let result = update();
+        capture.sync_gate(
+            &self.gate,
+            self.is_paused() || self.is_demo() || self.exiting.load(Ordering::SeqCst),
+        );
+        result
     }
 
     pub fn set_secure_input(&self, active: bool) {
@@ -193,7 +219,7 @@ impl RuntimeState {
 
     /// Stops the worker, writes pending aggregates and truncates the WAL once.
     pub fn finalize(&self) {
-        if self.exiting.swap(true, Ordering::SeqCst) {
+        if self.update_gate(|| self.exiting.swap(true, Ordering::SeqCst)) {
             return;
         }
         if let Err(error) = crate::flush::flush(self) {
@@ -307,6 +333,43 @@ mod tests {
 
     fn day(month: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(2026, month, day).unwrap()
+    }
+
+    #[test]
+    fn closing_gate_releases_live_keys_and_resets_held_modifiers() {
+        use tactile_core::models::{InputEvent, ModifierSet, RawInputEvent};
+
+        let gate = CaptureGate::default();
+        let mut capture = CaptureData {
+            normalizer: EventNormalizer::new(),
+            aggregation: AggregationState::new(800.0, 600.0, WHEEL_UNIT),
+            live: LiveTracker::new(),
+            retry_buckets: Vec::new(),
+        };
+        let down = |code| RawInputEvent::KeyDown {
+            code,
+            key: None,
+            modifiers: ModifierSet::default(),
+            is_repeat: false,
+        };
+        capture.normalizer.normalize(down(0x11));
+        assert!(matches!(
+            capture.normalizer.normalize(down(0x41)),
+            Some(InputEvent::KeyPress { shortcut: true, .. })
+        ));
+        capture.sync_gate(&gate, true);
+        let release = capture.live.take().unwrap();
+        assert!(release.up.contains(&"control".into()));
+        assert!(release.up.contains(&"a".into()));
+        assert!(!release.has_counts());
+        capture.sync_gate(&gate, false);
+        assert!(matches!(
+            capture.normalizer.normalize(down(0x41)),
+            Some(InputEvent::KeyPress {
+                shortcut: false,
+                ..
+            })
+        ));
     }
 
     #[test]

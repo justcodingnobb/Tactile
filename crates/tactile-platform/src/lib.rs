@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -14,39 +14,101 @@ pub mod secure_input;
 
 const FALLBACK_DISPLAY: (f64, f64) = (1920.0, 1080.0);
 
+/// Even generations accept input, odd ones are paused. A callback samples
+/// this once, before mapping its event, so even a fast pause/resume invalidates it.
+#[derive(Clone, Default)]
+pub struct CaptureGate(Arc<AtomicU64>);
+
+impl CaptureGate {
+    pub fn is_paused(&self) -> bool {
+        self.0.load(Ordering::SeqCst) & 1 != 0
+    }
+
+    pub fn set_paused(&self, paused: bool) -> bool {
+        let mut current = self.0.load(Ordering::SeqCst);
+        while current & 1 != u64::from(paused) {
+            match self.0.compare_exchange_weak(
+                current,
+                current.wrapping_add(1),
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => return true,
+                Err(actual) => current = actual,
+            }
+        }
+        false
+    }
+}
+
+/// Validate only after acquiring the same lock used by pause/resume, never
+/// while blocking on the channel. A single poll can span multiple generations.
+pub struct PendingEvents {
+    gate: CaptureGate,
+    events: Vec<(u64, RawInputEvent)>,
+}
+
+impl PendingEvents {
+    pub fn is_empty(&self) -> bool {
+        self.events.is_empty()
+    }
+
+    pub fn into_current(self) -> impl Iterator<Item = RawInputEvent> {
+        let current = self.gate.0.load(Ordering::SeqCst);
+        self.events
+            .into_iter()
+            .filter_map(move |(generation, raw)| {
+                (generation == current || matches!(raw, RawInputEvent::HookError { .. }))
+                    .then_some(raw)
+            })
+    }
+}
+
 /// Flags shared by the capture owner and every listener thread of one session.
 #[derive(Default)]
 pub(crate) struct Control {
-    /// Events are dropped while set; listeners stay installed.
-    pub paused: AtomicBool,
+    pub gate: CaptureGate,
     /// Listeners exit and release their hooks once set.
     pub shutdown: AtomicBool,
 }
 
 impl Control {
-    pub fn accepts_events(&self) -> bool {
-        !self.paused.load(Ordering::SeqCst) && !self.shutdown.load(Ordering::SeqCst)
+    pub fn generation(&self) -> Option<u64> {
+        let generation = self.gate.0.load(Ordering::SeqCst);
+        (generation & 1 == 0 && !self.shutdown.load(Ordering::SeqCst)).then_some(generation)
     }
 }
 
 #[derive(Clone)]
 pub(crate) struct Shared {
-    pub sender: Sender<RawInputEvent>,
+    pub sender: Sender<(u64, RawInputEvent)>,
     pub control: Arc<Control>,
+}
+
+impl Shared {
+    fn hook_error(&self, message: String) {
+        let _ = self.sender.send((0, RawInputEvent::HookError { message }));
+    }
 }
 
 /// One capture session. `start` installs the OS hooks, `stop` releases them.
 /// Pausing keeps the hooks installed and only drops events, so resume is
 /// instant and cannot fail.
 pub struct PlatformCapture {
-    receiver: Option<Receiver<RawInputEvent>>,
+    gate: CaptureGate,
+    receiver: Option<Receiver<(u64, RawInputEvent)>>,
     control: Option<Arc<Control>>,
     threads: Vec<JoinHandle<()>>,
 }
 
 impl PlatformCapture {
     pub fn new() -> Self {
+        Self::with_gate(CaptureGate::default())
+    }
+
+    pub fn with_gate(gate: CaptureGate) -> Self {
         Self {
+            gate,
             receiver: None,
             control: None,
             threads: Vec::new(),
@@ -60,10 +122,23 @@ impl PlatformCapture {
     }
 
     pub fn set_paused(&mut self, paused: bool) -> Result<(), CaptureError> {
-        if let Some(control) = &self.control {
-            control.paused.store(paused, Ordering::SeqCst);
-        }
+        self.gate.set_paused(paused);
         Ok(())
+    }
+
+    pub fn poll_pending(&self, timeout: Duration) -> Result<PendingEvents, CaptureError> {
+        let receiver = self.receiver.as_ref().ok_or(CaptureError::Disconnected)?;
+        let mut events = Vec::new();
+        match receiver.recv_timeout(timeout) {
+            Ok(event) => events.push(event),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Err(CaptureError::Disconnected),
+        }
+        events.extend(receiver.try_iter());
+        Ok(PendingEvents {
+            gate: self.gate.clone(),
+            events,
+        })
     }
 }
 
@@ -74,7 +149,10 @@ impl CaptureSource for PlatformCapture {
         }
         self.stop()?;
         let (sender, receiver) = channel();
-        let control = Arc::new(Control::default());
+        let control = Arc::new(Control {
+            gate: self.gate.clone(),
+            ..Control::default()
+        });
         let shared = Shared {
             sender,
             control: control.clone(),
@@ -98,15 +176,7 @@ impl CaptureSource for PlatformCapture {
     }
 
     fn poll(&mut self, timeout: Duration) -> Result<Vec<RawInputEvent>, CaptureError> {
-        let receiver = self.receiver.as_ref().ok_or(CaptureError::Disconnected)?;
-        let mut events = Vec::new();
-        match receiver.recv_timeout(timeout) {
-            Ok(event) => events.push(event),
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return Err(CaptureError::Disconnected),
-        }
-        events.extend(receiver.try_iter());
-        Ok(events)
+        Ok(self.poll_pending(timeout)?.into_current().collect())
     }
 
     fn permission_granted(&self) -> bool {
@@ -283,13 +353,70 @@ mod tests {
     #[test]
     fn pause_keeps_session_but_blocks_events() {
         let control = Control::default();
-        assert!(control.accepts_events());
-        control.paused.store(true, Ordering::SeqCst);
-        assert!(!control.accepts_events());
-        control.paused.store(false, Ordering::SeqCst);
-        assert!(control.accepts_events());
+        let old = control.generation().unwrap();
+        assert!(control.gate.set_paused(true));
+        assert!(!control.gate.set_paused(true));
+        assert!(control.generation().is_none());
+        assert!(control.gate.set_paused(false));
+        assert_ne!(control.generation().unwrap(), old);
         control.shutdown.store(true, Ordering::SeqCst);
-        assert!(!control.accepts_events());
+        assert!(control.generation().is_none());
+    }
+
+    #[test]
+    fn pause_discards_in_flight_poll_queue_and_late_callbacks() {
+        let control = Control::default();
+        let mut capture = PlatformCapture::with_gate(control.gate.clone());
+        let (tx, rx) = channel();
+        capture.receiver = Some(rx);
+        let old = control.generation().unwrap();
+        let input = RawInputEvent::Wheel { delta_y: 1.0 };
+        tx.send((old, input.clone())).unwrap();
+        let in_flight = capture.poll_pending(Duration::ZERO).unwrap();
+        tx.send((old, input.clone())).unwrap();
+        control.gate.set_paused(true);
+        control.gate.set_paused(false);
+        assert_eq!(in_flight.into_current().count(), 0);
+
+        // Callback entered before the pause but sent after resume.
+        tx.send((old, input.clone())).unwrap();
+        tx.send((control.generation().unwrap(), input.clone()))
+            .unwrap();
+        assert_eq!(capture.poll(Duration::ZERO).unwrap(), vec![input]);
+    }
+
+    #[test]
+    fn closed_gate_discards_pending_input_but_preserves_hook_errors() {
+        let gate = CaptureGate::default();
+        let error = RawInputEvent::HookError {
+            message: "disconnected".into(),
+        };
+        let batch = PendingEvents {
+            gate: gate.clone(),
+            events: vec![(0, RawInputEvent::KeyUp { code: 0x41 }), (0, error.clone())],
+        };
+        gate.set_paused(true);
+        assert_eq!(batch.into_current().collect::<Vec<_>>(), vec![error]);
+    }
+
+    #[test]
+    fn layout_text_does_not_enter_raw_input() {
+        let mut key = event(rdev::EventType::KeyPress(rdev::Key::KeyA));
+        key.name = Some("ä".into());
+        let raw = map_rdev_event(
+            key,
+            &mut ModifierSet::default(),
+            &mut HashSet::new(),
+            &mut None,
+        );
+        assert!(matches!(
+            raw,
+            Some(RawInputEvent::KeyDown {
+                code: 0x41,
+                key: None,
+                ..
+            })
+        ));
     }
 
     #[test]
