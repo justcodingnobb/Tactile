@@ -2,6 +2,7 @@
 //! dialog runs on the async pool (`async` attribute) so the main thread, which
 //! drives the UI and the event loop, never blocks on it.
 
+use crate::database::studies::{Action, Studies};
 use crate::export::{self, SaveTarget};
 use crate::flush::clear_all;
 use crate::runtime::{EVENT_SETTINGS, FaultSource, RuntimeState, StatsRequest, lock};
@@ -85,6 +86,26 @@ pub fn get_dashboard(
         heatmap,
         live_seq,
     })
+}
+
+#[tauri::command(async)]
+pub fn study_action(state: State<RuntimeState>, action: Action) -> Result<Studies, String> {
+    let _flush = lock(&state.flush_lock);
+    if state.is_demo() {
+        return Err("demo mode does not access real studies".into());
+    }
+    // Pin start/stop to persisted counters, including input since the last tick.
+    let now = chrono::Local::now().fixed_offset();
+    if action.needs_flush() {
+        crate::flush::flush_locked(&state)?;
+    }
+    let store = lock(&state.store);
+    if state.is_demo() {
+        return Err("demo mode does not access real studies".into());
+    }
+    store
+        .studies(action, now)
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command(async)]

@@ -124,6 +124,7 @@ pub fn run() {
             commands::pause_capture,
             commands::set_live_enabled,
             commands::get_dashboard,
+            commands::study_action,
             commands::get_click_heatmap,
             commands::get_settings,
             commands::update_settings,

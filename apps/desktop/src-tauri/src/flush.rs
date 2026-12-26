@@ -8,6 +8,11 @@ use tauri::Emitter;
 /// the next attempt. Returns whether data was written.
 pub fn flush(state: &RuntimeState) -> Result<bool, String> {
     let _flush = lock(&state.flush_lock);
+    flush_locked(state)
+}
+
+/// Caller holds flush_lock, possibly through an operation using the snapshot.
+pub(crate) fn flush_locked(state: &RuntimeState) -> Result<bool, String> {
     let (buckets, seq, pulse) = {
         let mut capture = lock(&state.capture);
         // Send what the UI has not seen yet before the counts move to storage,

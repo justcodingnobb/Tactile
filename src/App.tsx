@@ -13,12 +13,13 @@ import { MousePage } from "./pages/MousePage";
 import { KeyboardPage } from "./pages/KeyboardPage";
 import { TrendsPage, type TrendMetric } from "./pages/TrendsPage";
 import { SettingsPage } from "./pages/SettingsPage";
+import { StudiesPage } from "./pages/StudiesPage";
 import { resolveLanguage, todayIso } from "./lib/format";
 import { dictionary } from "./i18n";
 import { previewSection } from "./lib/ipc";
 import type { AppSection, RangePreset, ShareCardConfig, StatsRequest } from "./types";
 
-const SECTIONS: AppSection[] = ["overview", "mouse", "keyboard", "trends", "settings"];
+const SECTIONS: AppSection[] = ["overview", "mouse", "keyboard", "trends", "studies", "settings"];
 const initialSection: AppSection = SECTIONS.includes(previewSection as AppSection)
   ? (previewSection as AppSection)
   : "overview";
@@ -115,6 +116,10 @@ function App() {
             onCustomStart={setCustomStart}
             onCustomEnd={setCustomEnd}
           />
+        );
+      case "studies":
+        return ready && (
+          <StudiesPage key={demo ? "demo" : "real"} stats={stats} language={language} demo={demo} />
         );
       case "settings":
         return (

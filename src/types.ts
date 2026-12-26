@@ -130,6 +130,7 @@ export type AppSection =
   | "mouse"
   | "keyboard"
   | "trends"
+  | "studies"
   | "settings";
 
 export interface StatsRequest {

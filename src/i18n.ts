@@ -8,6 +8,7 @@ const zh = {
     mouse: "鼠标",
     keyboard: "键盘",
     trends: "趋势",
+    studies: "实验室",
     settings: "设置",
   },
   periods: {
@@ -150,7 +151,7 @@ const zh = {
     retention: "保留策略",
     retentionBody: "分钟桶 48 小时 · 小时聚合 90 天 · 日聚合永久",
     danger: "危险区域",
-    dangerBody: "清除后应用内不可恢复，系统备份不在控制范围内。",
+    dangerBody: "永久删除所有统计、模拟和习惯实验，保留设置。应用内无法恢复，不影响系统备份。",
     exportCenter: "导出与分享",
     exportBody: "JSON 适合备份；CSV 适合分析；分享卡不含任何原始路径。",
     topKey: "显示最高频按键",
@@ -197,6 +198,7 @@ const en: typeof zh = {
     mouse: "Mouse",
     keyboard: "Keyboard",
     trends: "Trends",
+    studies: "Lab",
     settings: "Settings",
   },
   periods: {
@@ -340,7 +342,7 @@ const en: typeof zh = {
     retentionBody: "Minute buckets 48h · hourly 90d · daily forever",
     danger: "Danger zone",
     dangerBody:
-      "In-app recovery is impossible after clearing. OS backups are outside this control.",
+      "Permanently deletes statistics, simulations and experiments. Preferences and OS backups are kept.",
     exportCenter: "Export & sharing",
     exportBody:
       "JSON for backup, CSV for analysis, share cards with no raw path data.",

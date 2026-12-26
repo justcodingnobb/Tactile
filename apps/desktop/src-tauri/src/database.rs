@@ -10,6 +10,8 @@ use tactile_core::models::{
 use tactile_core::stats::{rank_keys, summarize_with_previous};
 use thiserror::Error;
 
+pub(crate) mod studies;
+
 const SCHEMA_VERSION: i64 = 4;
 /// Key id that older builds stored for the macOS globe/Fn key (keycode 179).
 const MISCOUNTED_FN_KEY: &str = "key_10b3";
@@ -26,6 +28,8 @@ pub enum StoreError {
     FutureSchema,
     #[error("settings could not be serialized")]
     SettingsSerialization,
+    #[error("invalid experiment dates or simulation state")]
+    InvalidStudy,
 }
 
 pub struct Store {
@@ -451,6 +455,7 @@ impl Store {
                 )?;
             }
             None => {
+                tx.execute("DELETE FROM settings WHERE key = 'studies'", [])?;
                 tx.execute("DELETE FROM bucket_keys", [])?;
                 tx.execute("DELETE FROM bucket_click_cells", [])?;
                 tx.execute("DELETE FROM bucket_metrics", [])?;
@@ -751,7 +756,7 @@ mod tests {
     use super::*;
     use tactile_core::models::{AppSettings, LanguagePreference, ThemePreference};
 
-    fn sample_bucket(day: u32) -> AggregatedBucket {
+    pub(super) fn sample_bucket(day: u32) -> AggregatedBucket {
         AggregatedBucket {
             start_utc: Utc.with_ymd_and_hms(2026, 10, day, 8, 0, 0).unwrap(),
             local_date: NaiveDate::from_ymd_opt(2026, 10, day).unwrap(),
