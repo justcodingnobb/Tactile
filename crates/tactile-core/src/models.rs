@@ -273,8 +273,33 @@ pub enum LanguagePreference {
     En,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BreakSettings {
+    pub enabled: bool,
+    pub minutes: u16,
+    pub idle_minutes: u16,
+}
+
+impl Default for BreakSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            minutes: 45,
+            idle_minutes: 5,
+        }
+    }
+}
+
+impl BreakSettings {
+    pub fn valid(self) -> bool {
+        matches!(self.minutes, 25 | 45 | 60) && matches!(self.idle_minutes, 3 | 5 | 10)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppSettings {
+    #[serde(default)]
+    pub breaks: BreakSettings,
     pub launch_at_login: bool,
     pub check_updates: bool,
     pub theme: ThemePreference,
@@ -288,6 +313,7 @@ impl Default for AppSettings {
         Self {
             // Opt-in: registering a login item should be the user's choice.
             launch_at_login: false,
+            breaks: BreakSettings::default(),
             check_updates: true,
             theme: ThemePreference::System,
             language: LanguagePreference::System,

@@ -49,6 +49,7 @@ struct Fault {
 /// Capture data shared between the worker and commands. The platform hook
 /// itself is owned by the worker thread and never locked.
 pub struct CaptureData {
+    pub breaks: crate::breaks::BreakTimer,
     pub normalizer: EventNormalizer,
     pub aggregation: AggregationState,
     pub live: LiveTracker,
@@ -63,6 +64,7 @@ impl CaptureData {
     }
 
     pub(crate) fn reset_input(&mut self) {
+        self.breaks.reset();
         for release in self.normalizer.release_pressed_keys() {
             self.live.observe_raw(&release);
         }
@@ -120,6 +122,7 @@ impl RuntimeState {
             app,
             store: Mutex::new(store),
             capture: Mutex::new(CaptureData {
+                breaks: crate::breaks::BreakTimer::new(settings.breaks),
                 normalizer: EventNormalizer::new(),
                 aggregation: AggregationState::new(screen.0, screen.1, WHEEL_UNIT),
                 live: LiveTracker::new(),
@@ -347,6 +350,7 @@ mod tests {
 
         let gate = CaptureGate::default();
         let mut capture = CaptureData {
+            breaks: crate::breaks::BreakTimer::new(Default::default()),
             normalizer: EventNormalizer::new(),
             aggregation: AggregationState::new(800.0, 600.0, WHEEL_UNIT),
             live: LiveTracker::new(),

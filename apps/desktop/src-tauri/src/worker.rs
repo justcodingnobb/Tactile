@@ -74,6 +74,8 @@ fn supervise(app: AppHandle) {
 }
 
 struct Worker {
+    last_break_check: Instant,
+    showing_break: bool,
     source: PlatformCapture,
     permitted: Option<bool>,
     failures: u32,
@@ -90,6 +92,8 @@ impl Worker {
     fn new(gate: CaptureGate) -> Self {
         let now = Instant::now();
         Self {
+            last_break_check: now,
+            showing_break: false,
             source: PlatformCapture::with_gate(gate),
             permitted: None,
             failures: 0,
@@ -118,6 +122,7 @@ impl Worker {
                 break;
             }
             self.emit_live(&state);
+            self.check_break(&state);
             self.maintain(&state);
         }
     }
@@ -159,6 +164,7 @@ impl Worker {
         }
         {
             let mut capture = lock(&state.capture);
+            capture.breaks.reset();
             capture.normalizer.set_secure_input(secure);
         }
         state.set_secure_input(secure);
@@ -206,6 +212,7 @@ impl Worker {
         {
             let mut guard = lock(&state.capture);
             let capture = &mut *guard;
+            let mut active = false;
             for raw in events.into_current() {
                 if let RawInputEvent::HookError { message } = raw {
                     hook_error = Some(message);
@@ -221,10 +228,14 @@ impl Worker {
                 let Some(event) = capture.normalizer.normalize(raw) else {
                     continue;
                 };
+                active = true;
                 let cell = capture.aggregation.heatmap_cell(click_point);
                 let wheel_unit = capture.aggregation.wheel_unit();
                 capture.live.observe_counted(&event, date, cell, wheel_unit);
                 capture.aggregation.ingest(event, now);
+            }
+            if active && !capture.normalizer.is_secure_input() {
+                capture.breaks.activity(now.timestamp_millis());
             }
         }
         if let Some(message) = hook_error {
@@ -253,7 +264,25 @@ impl Worker {
         }
         let pulse = lock(&state.capture).live.take();
         if let Some(pulse) = pulse {
-            let _ = state.app.emit(EVENT_LIVE, &pulse);
+            let _ = state.app.emit_to("main", EVENT_LIVE, &pulse);
+        }
+    }
+
+    fn check_break(&mut self, state: &RuntimeState) {
+        if self.last_break_check.elapsed() < Duration::from_millis(500) {
+            return;
+        }
+        self.last_break_check = Instant::now();
+        let visible = {
+            let mut capture = lock(&state.capture);
+            let active = self.source.is_running()
+                && !state.gate.is_paused()
+                && !capture.normalizer.is_secure_input();
+            capture.breaks.check(Utc::now().timestamp_millis(), active)
+        };
+        if visible != self.showing_break {
+            self.showing_break = visible;
+            crate::breaks::sync_prompt(state.app.clone());
         }
     }
 

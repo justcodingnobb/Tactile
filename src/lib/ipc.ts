@@ -160,7 +160,7 @@ export function subscribe<T>(event: string, handler: (payload: T) => void): Prom
   if (!isTauri) {
     return Promise.resolve(() => undefined);
   }
-  return listen<T>(event, (message) => handler(message.payload));
+  return listen<T>(event, (message) => handler(message.payload), { target: "main" });
 }
 
 export const onLivePulse = (handler: (pulse: LivePulse) => void) =>

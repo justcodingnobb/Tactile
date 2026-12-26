@@ -26,7 +26,7 @@ pub(crate) fn flush_locked(state: &RuntimeState) -> Result<bool, String> {
         && state.live_enabled.load(std::sync::atomic::Ordering::SeqCst)
         && state.has_main_window()
     {
-        let _ = state.app.emit(EVENT_LIVE, &pulse);
+        let _ = state.app.emit_to("main", EVENT_LIVE, &pulse);
     }
     if buckets.is_empty() {
         lock(&state.capture).live.confirm_flushed(seq);

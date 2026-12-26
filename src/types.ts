@@ -111,7 +111,14 @@ export interface Heatmap {
   filtered_total: number;
 }
 
+export interface BreakSettings {
+  enabled: boolean;
+  minutes: number;
+  idle_minutes: number;
+}
+
 export interface AppSettings {
+  breaks?: BreakSettings;
   launch_at_login: boolean;
   check_updates: boolean;
   theme: ThemePreference;

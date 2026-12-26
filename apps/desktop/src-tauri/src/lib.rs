@@ -1,3 +1,4 @@
+mod breaks;
 mod commands;
 mod database;
 mod export;
@@ -119,6 +120,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            breaks::respond_break,
             commands::get_capture_status,
             commands::request_input_permission,
             commands::pause_capture,

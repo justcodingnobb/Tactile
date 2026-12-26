@@ -134,6 +134,9 @@ pub fn update_settings(
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
     let previous = lock(&state.settings).clone();
+    if !settings.breaks.valid() || (state.is_demo() && settings.breaks != previous.breaks) {
+        return Err("invalid or read-only break preferences".into());
+    }
     if settings.launch_at_login != previous.launch_at_login {
         set_autostart(&app, settings.launch_at_login)?;
     }
@@ -152,7 +155,14 @@ pub fn update_settings(
         }
         return Err(error.to_string());
     }
-    *lock(&state.settings) = settings.clone();
+    {
+        let mut capture = lock(&state.capture);
+        let mut current = lock(&state.settings);
+        if settings.breaks != current.breaks {
+            capture.breaks = crate::breaks::BreakTimer::new(settings.breaks);
+        }
+        *current = settings.clone();
+    }
     let _ = app.emit(EVENT_SETTINGS, &settings);
     Ok(settings)
 }

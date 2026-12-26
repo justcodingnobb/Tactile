@@ -962,6 +962,11 @@ mod tests {
     fn settings_round_trip() {
         let store = Store::open_in_memory().unwrap();
         let settings = AppSettings {
+            breaks: tactile_core::models::BreakSettings {
+                enabled: true,
+                minutes: 60,
+                idle_minutes: 10,
+            },
             launch_at_login: false,
             check_updates: false,
             theme: ThemePreference::Dark,
@@ -1005,6 +1010,7 @@ mod tests {
         let settings: AppSettings = serde_json::from_str(&json).unwrap();
         assert!(settings.check_updates);
         assert!(settings.onboarding_complete);
+        assert_eq!(settings.breaks, Default::default());
         assert_eq!(
             connection
                 .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
