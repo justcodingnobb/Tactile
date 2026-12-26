@@ -145,7 +145,7 @@ function App() {
               void control.clear().then((cleared) => {
                 if (cleared) {
                   setClearConfirm(false);
-                  void dashboard.refresh();
+                  void dashboard.afterClear();
                 }
               })
             }

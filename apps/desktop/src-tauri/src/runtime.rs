@@ -58,11 +58,15 @@ pub struct CaptureData {
 impl CaptureData {
     fn sync_gate(&mut self, gate: &CaptureGate, paused: bool) {
         if gate.set_paused(paused) && paused {
-            for release in self.normalizer.release_pressed_keys() {
-                self.live.observe_raw(&release);
-            }
-            self.aggregation.reset_position();
+            self.reset_input();
         }
+    }
+
+    pub(crate) fn reset_input(&mut self) {
+        for release in self.normalizer.release_pressed_keys() {
+            self.live.observe_raw(&release);
+        }
+        self.aggregation.reset_position();
     }
 }
 
@@ -132,6 +136,7 @@ impl RuntimeState {
             storage_volatile,
             faults: Mutex::new(BTreeMap::new()),
             status: Mutex::new(CaptureState {
+                paused: false,
                 status: CaptureStatus::Active,
                 message: None,
                 secure_input: false,
@@ -248,7 +253,7 @@ impl RuntimeState {
             if self.has_main_window() {
                 let _ = self.app.emit(EVENT_STATUS, &next);
             }
-            self.sync_tray(next.status == CaptureStatus::Paused);
+            self.sync_tray(next.paused);
         }
     }
 
@@ -257,6 +262,7 @@ impl RuntimeState {
         let demo = self.is_demo();
         let secure = self.secure_input.load(Ordering::SeqCst);
         let mut state = CaptureState {
+            paused,
             status: if paused {
                 CaptureStatus::Paused
             } else if secure {

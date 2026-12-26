@@ -84,8 +84,8 @@ export function SettingsPage({
               onClick={onTogglePause}
               disabled={demo}
             >
-              {status.status === "paused" ? <Play size={14} /> : <Pause size={14} />}
-              {status.status === "paused" ? t.actions.resume : t.actions.pause}
+              {status.paused ? <Play size={14} /> : <Pause size={14} />}
+              {status.paused ? t.actions.resume : t.actions.pause}
             </button>
           </div>
           {status.status === "permission_required" && (

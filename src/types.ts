@@ -20,6 +20,7 @@ export type RangePreset = "today" | "week" | "month" | "year" | "custom";
 
 export interface CaptureState {
   status: CaptureStatus;
+  paused: boolean;
   message: string | null;
   secure_input: boolean;
   demo_mode: boolean;

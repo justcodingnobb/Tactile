@@ -137,6 +137,7 @@ impl LiveTracker {
     /// Forgets unsent counts, e.g. after statistics were cleared.
     pub fn discard_counts(&mut self) {
         self.pending.clear_counts();
+        self.pending.down.clear();
         self.wheel_steps = WheelSteps::default();
         self.flushed_seq = self.last_seq;
     }

@@ -246,6 +246,9 @@ pub enum CaptureStatus {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaptureState {
     pub status: CaptureStatus,
+    /// A fault may take precedence in the displayed status while paused.
+    #[serde(default)]
+    pub paused: bool,
     pub message: Option<String>,
     pub secure_input: bool,
     pub demo_mode: bool,

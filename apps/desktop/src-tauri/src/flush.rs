@@ -67,10 +67,15 @@ pub(crate) fn flush_locked(state: &RuntimeState) -> Result<bool, String> {
 pub fn clear_all(state: &RuntimeState) -> Result<(), String> {
     let _flush = lock(&state.flush_lock);
     let mut capture = lock(&state.capture);
+    if state.is_demo() {
+        return Err("demo mode does not modify real data".into());
+    }
     let result = lock(&state.store)
         .clear_range(None)
         .map_err(|error| error.to_string());
     if result.is_ok() {
+        state.gate.discard_pending();
+        capture.reset_input();
         capture.aggregation.reset_metrics();
         capture.retry_buckets.clear();
         capture.live.discard_counts();

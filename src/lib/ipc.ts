@@ -58,6 +58,7 @@ if (previewSection) {
 function fallbackStatus(): CaptureState {
   return {
     status: mockState.paused ? "paused" : "active",
+    paused: mockState.paused,
     message: mockState.demo ? "demo" : null,
     secure_input: false,
     demo_mode: mockState.demo,

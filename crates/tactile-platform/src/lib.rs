@@ -20,6 +20,11 @@ const FALLBACK_DISPLAY: (f64, f64) = (1920.0, 1080.0);
 pub struct CaptureGate(Arc<AtomicU64>);
 
 impl CaptureGate {
+    /// Invalidate already queued or in-flight input, preserving the pause bit.
+    pub fn discard_pending(&self) {
+        self.0.fetch_add(2, Ordering::SeqCst);
+    }
+
     pub fn is_paused(&self) -> bool {
         self.0.load(Ordering::SeqCst) & 1 != 0
     }
@@ -383,6 +388,27 @@ mod tests {
         tx.send((control.generation().unwrap(), input.clone()))
             .unwrap();
         assert_eq!(capture.poll(Duration::ZERO).unwrap(), vec![input]);
+    }
+
+    #[test]
+    fn clear_invalidates_old_batches_and_queued_events_without_resuming() {
+        let control = Control::default();
+        let mut capture = PlatformCapture::with_gate(control.gate.clone());
+        let (tx, rx) = channel();
+        capture.receiver = Some(rx);
+        let old = control.generation().unwrap();
+        let input = RawInputEvent::Wheel { delta_y: -1.0 };
+        tx.send((old, input.clone())).unwrap();
+        let batch = capture.poll_pending(Duration::ZERO).unwrap();
+        tx.send((old, input.clone())).unwrap();
+        control.gate.discard_pending();
+        assert_eq!(batch.into_current().count(), 0);
+        tx.send((control.generation().unwrap(), input.clone()))
+            .unwrap();
+        assert_eq!(capture.poll(Duration::ZERO).unwrap(), vec![input]);
+        control.gate.set_paused(true);
+        control.gate.discard_pending();
+        assert!(control.generation().is_none());
     }
 
     #[test]

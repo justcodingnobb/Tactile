@@ -20,9 +20,14 @@ const DAY_CHECK_MS = 60_000;
 const PULSE_BUFFER_LIMIT = 2_000;
 
 interface View {
+  source: string;
   stats: StatsSnapshot;
   heatmap: Heatmap;
   seq: number;
+}
+
+function emptyView(source: string): View {
+  return { source, stats: makeEmptyStats(), heatmap: emptyHeatmap(), seq: 0 };
 }
 
 // Merge each day's deltas once per paint. A refresh racing a pending paint
@@ -49,7 +54,7 @@ function mergeBatch(view: View, pulses: LivePulse[]): View {
   let next = view;
   for (const batch of days.values()) {
     const update = applyPulse(next.stats, next.heatmap, batch, view.seq);
-    if (update) next = { ...update, seq: Math.max(next.seq, batch.seq) };
+    if (update) next = { source: view.source, ...update, seq: Math.max(next.seq, batch.seq) };
   }
   return next;
 }
@@ -77,11 +82,7 @@ function useSubscription(subscribe: () => Promise<UnlistenFn>) {
  *   using `live_seq` so nothing is counted twice.
  */
 export function useDashboard(request: StatsRequest, reloadKey: string) {
-  const [view, setView] = useState<View>(() => ({
-    stats: makeEmptyStats(),
-    heatmap: emptyHeatmap(),
-    seq: 0,
-  }));
+  const [view, setView] = useState<View>(() => emptyView(reloadKey));
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const pendingLive = useRef<number | null>(null);
@@ -90,19 +91,21 @@ export function useDashboard(request: StatsRequest, reloadKey: string) {
   const generation = useRef(0);
   const lastRefresh = useRef(0);
   const pendingRefresh = useRef<number | null>(null);
-  const requestRef = useRef(request);
-  requestRef.current = request;
+  const lastFlushDay = useRef(todayIso());
+  const context = useRef({ request, source: reloadKey });
+  context.current = { request, source: reloadKey };
 
   const refresh = useCallback(async () => {
     const current = ++generation.current;
+    const { request, source } = context.current;
     lastRefresh.current = Date.now();
     try {
-      const dashboard = await getDashboard(requestRef.current);
+      const dashboard = await getDashboard(request);
       if (current !== generation.current) {
         return;
       }
       buffer.current = buffer.current.filter((pulse) => pulse.seq > dashboard.live_seq);
-      setView(mergeBatch({ stats: dashboard.stats, heatmap: dashboard.heatmap, seq: dashboard.live_seq }, buffer.current));
+      setView(mergeBatch({ source, stats: dashboard.stats, heatmap: dashboard.heatmap, seq: dashboard.live_seq }, buffer.current));
       setError(null);
     } catch (cause) {
       if (current === generation.current) {
@@ -116,7 +119,13 @@ export function useDashboard(request: StatsRequest, reloadKey: string) {
   }, []);
 
   const scheduleRefresh = useCallback(() => {
-    if (pendingRefresh.current !== null || (requestRef.current.end ?? todayIso()) < todayIso()) {
+    // The first successful write after midnight can include yesterday's last
+    // events, even if the day check already loaded a pre-write snapshot.
+    const previousDay = lastFlushDay.current;
+    const today = todayIso();
+    lastFlushDay.current = today;
+    const { request: { end }, source } = context.current;
+    if (source === "demo" || pendingRefresh.current !== null || (end && end < today && end < previousDay)) {
       return;
     }
     const wait = Math.max(0, FLUSH_REFRESH_MS - (Date.now() - lastRefresh.current));
@@ -128,28 +137,39 @@ export function useDashboard(request: StatsRequest, reloadKey: string) {
     }, wait);
   }, [refresh]);
 
-  // Reload whenever the range or data source changes.
-  const requestKey = JSON.stringify(request);
-  useEffect(() => {
+  const cancelPending = useCallback(() => {
+    if (pendingLive.current !== null) window.clearTimeout(pendingLive.current);
+    if (pendingRefresh.current !== null) window.clearTimeout(pendingRefresh.current);
+    pendingRefresh.current = pendingLive.current = null;
+  }, []);
+
+  const resetAndRefresh = useCallback(() => {
+    cancelPending();
     buffer.current = [];
     queued.current = [];
     setLoading(true);
-    setView({ stats: makeEmptyStats(), heatmap: emptyHeatmap(), seq: 0 });
-    void refresh();
+    setError(null);
+    setView(emptyView(context.current.source));
+    return refresh();
+  }, [cancelPending, refresh]);
+
+  // Reload whenever the range or data source changes.
+  const requestKey = JSON.stringify(request);
+  useEffect(() => {
+    void resetAndRefresh();
     return () => {
       generation.current++;
-      if (pendingLive.current !== null) window.clearTimeout(pendingLive.current);
-      if (pendingRefresh.current !== null) window.clearTimeout(pendingRefresh.current);
-      pendingRefresh.current = pendingLive.current = null;
+      cancelPending();
     };
-  }, [requestKey, reloadKey, refresh]);
+  }, [requestKey, reloadKey, resetAndRefresh, cancelPending]);
 
   const onPulse = useCallback(
     () =>
       onLivePulse((pulse) => {
-        if (reloadKey === "demo") return;
+        const { request, source } = context.current;
+        if (source === "demo") return;
         liveBus.emit(pulse);
-        if (pulse.date && requestRef.current.end && pulse.date > requestRef.current.end) return;
+        if (pulse.date && request.end && pulse.date > request.end) return;
         if (!hasCounts(pulse)) {
           return;
         }
@@ -167,13 +187,10 @@ export function useDashboard(request: StatsRequest, reloadKey: string) {
           }, 150);
         }
       }),
-    [reloadKey],
+    [],
   );
   useSubscription(onPulse);
-  const onFlushed = useCallback(
-    () => onStatsFlushed(() => { if (reloadKey !== "demo") scheduleRefresh(); }),
-    [reloadKey, scheduleRefresh],
-  );
+  const onFlushed = useCallback(() => onStatsFlushed(scheduleRefresh), [scheduleRefresh]);
   useSubscription(onFlushed);
 
   // Live pulses only while visible; catch up when the window comes back.
@@ -209,5 +226,13 @@ export function useDashboard(request: StatsRequest, reloadKey: string) {
     return () => window.clearInterval(timer);
   }, [refresh]);
 
-  return { ...view, loading, error, refresh };
+  // The source label switches one render before the reload effect runs.
+  const matches = view.source === reloadKey;
+  return {
+    ...(matches ? view : emptyView(reloadKey)),
+    loading: !matches || loading,
+    error: matches ? error : null,
+    refresh,
+    afterClear: resetAndRefresh,
+  };
 }

@@ -163,6 +163,7 @@ pub fn normalize_event(
 
 pub fn status_for_state(paused: bool, normalizer: &EventNormalizer, demo: bool) -> CaptureState {
     CaptureState {
+        paused,
         status: if paused {
             CaptureStatus::Paused
         } else if normalizer.is_secure_input() {
