@@ -56,9 +56,12 @@ impl EventNormalizer {
                 modifiers,
                 is_repeat,
             } => {
+                if self.secure_input {
+                    return None;
+                }
                 let key_id = KeyId(code);
                 let was_pressed = !self.pressed_keys.insert(key_id);
-                if self.secure_input || is_repeat || was_pressed {
+                if is_repeat || was_pressed {
                     return None;
                 }
                 if crate::keys::is_modifier(code) {
@@ -122,6 +125,14 @@ impl EventNormalizer {
         self.pressed_keys.clear();
     }
 
+    /// Finish any live key animations before suppressing physical releases.
+    pub fn release_pressed_keys(&mut self) -> impl Iterator<Item = RawInputEvent> + '_ {
+        self.held_modifiers.clear();
+        self.pressed_keys
+            .drain()
+            .map(|key| RawInputEvent::KeyUp { code: key.0 })
+    }
+
     fn effective_modifiers(&self, explicit: ModifierSet) -> ModifierSet {
         let mut effective = explicit;
         for key in &self.held_modifiers {
@@ -152,6 +163,7 @@ pub fn normalize_event(
 
 pub fn status_for_state(paused: bool, normalizer: &EventNormalizer, demo: bool) -> CaptureState {
     CaptureState {
+        paused,
         status: if paused {
             CaptureStatus::Paused
         } else if normalizer.is_secure_input() {

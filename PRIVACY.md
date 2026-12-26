@@ -10,20 +10,27 @@ Settings at any time.
 
 ## Data Stored
 
-The local SQLite database contains aggregate counters:
+The local SQLite database contains aggregate counters and preferences.
 
 - Pointer distance in logical pixels, scroll direction, and button counts.
 - Per-physical-key press counts and shortcut-press counts.
 - Clicks in a 24 by 16 grid normalized to the main display.
 - Active seconds and minute, hour, and local-day aggregates.
-- Local preferences such as theme, language, autostart, shortcuts, and
-  onboarding completion.
-- The last update-check time, stored in webview local storage.
+- Local preferences such as theme, language, autostart, shortcuts,
+  onboarding completion, update checks and break reminders.
+- Lab simulation layout, start and end timestamps, and per-key totals for
+  that session. These counts may cover a shorter interval than a minute.
+- Experiment IDs, predefined goals, local start dates and durations.
+  Comparisons are calculated from daily aggregates.
+
+The break timer uses recent activity timestamps in memory only. It does
+not retain reminder history. The last update-check attempt is stored in
+webview local storage.
 
 The database does not store typed text, individual key sequences, clipboard
 contents, application names, window titles, screen contents, or raw pointer
-paths. An exported diagnostics file contains only app/platform versions,
-permission state, storage size, and a redacted device identifier.
+paths. Diagnostics contain the generation time, app version, platform,
+architecture, capture and permission status, and storage information.
 
 ## Retention
 
@@ -31,8 +38,11 @@ permission state, storage size, and a redacted device identifier.
 - Hourly aggregates: 90 days.
 - Daily aggregates and daily key/click summaries: retained until manually
   cleared.
+- Lab simulations and experiment plans persist until deleted in Lab or
+  cleared with all statistics. Removing a study keeps the underlying counts.
 
-Clear a range from Settings to delete matching data from the app database.
+Clear data in Settings deletes all statistics, simulations and experiments
+from the app database. Preferences remain.
 Operating-system backups may retain copies outside the app's control.
 
 ## Storage Location

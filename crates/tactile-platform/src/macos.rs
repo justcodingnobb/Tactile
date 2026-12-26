@@ -5,7 +5,7 @@
 //! pause/resume cycles.
 
 use crate::Shared;
-use crate::keymap::{rdev_key_character, rdev_key_code};
+use crate::keymap::rdev_key_code;
 use objc2_core_foundation::{
     CFMachPort, CFRetained, CFRunLoop, CFRunLoopRunResult, kCFRunLoopCommonModes,
     kCFRunLoopDefaultMode,
@@ -69,17 +69,18 @@ fn dispatch<H: TapHandler>(context: &TapContext<H>, kind: CGEventType, event: &C
         }
         return;
     }
+    let generation = context.shared.control.generation();
     let Ok(mut handler) = context.handler.lock() else {
         return;
     };
-    if !context.shared.control.accepts_events() {
+    let Some(generation) = generation else {
         handler.observe_paused(kind, event);
         return;
-    }
+    };
     let mut out = Vec::new();
     handler.handle(kind, event, &mut out);
     for raw in out {
-        let _ = context.shared.sender.send(raw);
+        let _ = context.shared.sender.send((generation, raw));
     }
 }
 
@@ -116,9 +117,7 @@ pub(crate) fn run_tap<H: TapHandler>(shared: Shared, handler: H) {
     // reference the context after this point.
     drop(unsafe { Box::from_raw(context) });
     if let Err(message) = result {
-        let _ = shared.sender.send(RawInputEvent::HookError {
-            message: format!("macOS {} {message}", H::NAME),
-        });
+        shared.hook_error(format!("macOS {} {message}", H::NAME));
     }
 }
 
@@ -200,7 +199,7 @@ impl KeyboardTap {
             let is_repeat = is_repeat || !pressed.insert(code);
             RawInputEvent::KeyDown {
                 code,
-                key: rdev_key_character(key),
+                key: None,
                 modifiers,
                 is_repeat,
             }

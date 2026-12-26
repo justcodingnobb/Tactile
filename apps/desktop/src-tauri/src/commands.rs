@@ -2,6 +2,7 @@
 //! dialog runs on the async pool (`async` attribute) so the main thread, which
 //! drives the UI and the event loop, never blocks on it.
 
+use crate::database::studies::{Action, Studies};
 use crate::export::{self, SaveTarget};
 use crate::flush::clear_all;
 use crate::runtime::{EVENT_SETTINGS, FaultSource, RuntimeState, StatsRequest, lock};
@@ -88,6 +89,35 @@ pub fn get_dashboard(
 }
 
 #[tauri::command(async)]
+pub fn study_action(state: State<RuntimeState>, action: Action) -> Result<Studies, String> {
+    let _flush = lock(&state.flush_lock);
+    if state.is_demo() {
+        return Err("demo mode does not access real studies".into());
+    }
+    // Pin start/stop to persisted counters, including input since the last tick.
+    let now = chrono::Local::now().fixed_offset();
+    // A read may finalize an experiment at midnight and stop UI polling.
+    let pending_previous_day = {
+        let capture = lock(&state.capture);
+        capture.aggregation.has_unflushed_before(now.date_naive())
+            || capture
+                .retry_buckets
+                .iter()
+                .any(|bucket| bucket.local_date < now.date_naive())
+    };
+    if action.needs_flush() || pending_previous_day {
+        crate::flush::flush_locked(&state)?;
+    }
+    let store = lock(&state.store);
+    if state.is_demo() {
+        return Err("demo mode does not access real studies".into());
+    }
+    store
+        .studies(action, now)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
 pub fn get_click_heatmap(
     state: State<RuntimeState>,
     request: StatsRequest,
@@ -113,6 +143,9 @@ pub fn update_settings(
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
     let previous = lock(&state.settings).clone();
+    if !settings.breaks.valid() || (state.is_demo() && settings.breaks != previous.breaks) {
+        return Err("invalid or read-only break preferences".into());
+    }
     if settings.launch_at_login != previous.launch_at_login {
         set_autostart(&app, settings.launch_at_login)?;
     }
@@ -131,7 +164,14 @@ pub fn update_settings(
         }
         return Err(error.to_string());
     }
-    *lock(&state.settings) = settings.clone();
+    {
+        let mut capture = lock(&state.capture);
+        let mut current = lock(&state.settings);
+        if settings.breaks != current.breaks {
+            capture.breaks = crate::breaks::BreakTimer::new(settings.breaks);
+        }
+        *current = settings.clone();
+    }
     let _ = app.emit(EVENT_SETTINGS, &settings);
     Ok(settings)
 }

@@ -201,6 +201,13 @@ pub struct Coverage {
     pub minute_retention_hours: u64,
     pub hour_retention_days: u64,
     pub database_bytes: u64,
+    /// First and last local dates with recorded hourly detail in this range.
+    #[serde(default)]
+    pub hourly_start: Option<NaiveDate>,
+    #[serde(default)]
+    pub hourly_end: Option<NaiveDate>,
+    #[serde(default)]
+    pub hourly_partial: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -239,6 +246,9 @@ pub enum CaptureStatus {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaptureState {
     pub status: CaptureStatus,
+    /// A fault may take precedence in the displayed status while paused.
+    #[serde(default)]
+    pub paused: bool,
     pub message: Option<String>,
     pub secure_input: bool,
     pub demo_mode: bool,
@@ -263,8 +273,33 @@ pub enum LanguagePreference {
     En,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BreakSettings {
+    pub enabled: bool,
+    pub minutes: u16,
+    pub idle_minutes: u16,
+}
+
+impl Default for BreakSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            minutes: 45,
+            idle_minutes: 5,
+        }
+    }
+}
+
+impl BreakSettings {
+    pub fn valid(self) -> bool {
+        matches!(self.minutes, 25 | 45 | 60) && matches!(self.idle_minutes, 3 | 5 | 10)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppSettings {
+    #[serde(default)]
+    pub breaks: BreakSettings,
     pub launch_at_login: bool,
     pub check_updates: bool,
     pub theme: ThemePreference,
@@ -278,6 +313,7 @@ impl Default for AppSettings {
         Self {
             // Opt-in: registering a login item should be the user's choice.
             launch_at_login: false,
+            breaks: BreakSettings::default(),
             check_updates: true,
             theme: ThemePreference::System,
             language: LanguagePreference::System,

@@ -36,7 +36,7 @@ export function Topbar({
   if (hidden) {
     return null;
   }
-  const paused = status.status === "paused";
+  const paused = status.paused;
   return (
     <header className="topbar">
       <div className="period-switcher" role="radiogroup" aria-label={t.periods.label}>

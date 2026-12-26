@@ -1,5 +1,6 @@
 import {
   ChartNoAxesCombined,
+  FlaskConical,
   Keyboard,
   Mouse,
   Settings2,
@@ -13,6 +14,7 @@ const icons = {
   mouse: Mouse,
   keyboard: Keyboard,
   trends: ChartNoAxesCombined,
+  studies: FlaskConical,
   settings: Settings2,
 };
 
@@ -32,6 +34,7 @@ export function Sidebar({
     "mouse",
     "keyboard",
     "trends",
+    "studies",
     "settings",
   ];
   return (

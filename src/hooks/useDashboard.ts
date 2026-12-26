@@ -20,8 +20,43 @@ const DAY_CHECK_MS = 60_000;
 const PULSE_BUFFER_LIMIT = 2_000;
 
 interface View {
+  source: string;
   stats: StatsSnapshot;
   heatmap: Heatmap;
+  seq: number;
+}
+
+function emptyView(source: string): View {
+  return { source, stats: makeEmptyStats(), heatmap: emptyHeatmap(), seq: 0 };
+}
+
+// Merge each day's deltas once per paint. A refresh racing a pending paint
+// may already include some of them, so filter by sequence before grouping.
+function mergeBatch(view: View, pulses: LivePulse[]): View {
+  const days = new Map<string, LivePulse>();
+  for (const pulse of pulses) {
+    if (!pulse.date || pulse.seq <= view.seq) continue;
+    let batch = days.get(pulse.date);
+    if (!batch) {
+      batch = { ...pulse, presses: [...pulse.presses], buttons: [...pulse.buttons], click_cells: [...pulse.click_cells] };
+      days.set(pulse.date, batch);
+    } else {
+      batch.seq = Math.max(batch.seq, pulse.seq);
+      batch.presses.push(...pulse.presses);
+      batch.buttons.push(...pulse.buttons);
+      batch.click_cells.push(...pulse.click_cells);
+      batch.shortcut_presses += pulse.shortcut_presses;
+      batch.distance_px += pulse.distance_px;
+      batch.wheel_up += pulse.wheel_up;
+      batch.wheel_down += pulse.wheel_down;
+    }
+  }
+  let next = view;
+  for (const batch of days.values()) {
+    const update = applyPulse(next.stats, next.heatmap, batch, view.seq);
+    if (update) next = { source: view.source, ...update, seq: Math.max(next.seq, batch.seq) };
+  }
+  return next;
 }
 
 /** Subscribes to a Tauri event for the lifetime of the component. */
@@ -41,41 +76,36 @@ function useSubscription(subscribe: () => Promise<UnlistenFn>) {
 
 /**
  * Loads statistics for `request` and keeps them current:
- * - live pulses are merged immediately (and fanned out for animation),
+ * - animations run immediately and dashboard counts are batched,
  * - stored data is re-queried after flushes, on focus and when the day rolls,
  * - pulses received while a query is in flight are re-applied to its result,
  *   using `live_seq` so nothing is counted twice.
  */
 export function useDashboard(request: StatsRequest, reloadKey: string) {
-  const [view, setView] = useState<View>(() => ({
-    stats: makeEmptyStats(),
-    heatmap: emptyHeatmap(),
-  }));
+  const [view, setView] = useState<View>(() => emptyView(reloadKey));
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const baseSeq = useRef(0);
+  const pendingLive = useRef<number | null>(null);
+  const queued = useRef<LivePulse[]>([]);
   const buffer = useRef<LivePulse[]>([]);
   const generation = useRef(0);
   const lastRefresh = useRef(0);
   const pendingRefresh = useRef<number | null>(null);
-  const requestRef = useRef(request);
-  requestRef.current = request;
+  const lastFlushDay = useRef(todayIso());
+  const context = useRef({ request, source: reloadKey });
+  context.current = { request, source: reloadKey };
 
   const refresh = useCallback(async () => {
     const current = ++generation.current;
+    const { request, source } = context.current;
     lastRefresh.current = Date.now();
     try {
-      const dashboard = await getDashboard(requestRef.current);
+      const dashboard = await getDashboard(request);
       if (current !== generation.current) {
         return;
       }
-      baseSeq.current = dashboard.live_seq;
       buffer.current = buffer.current.filter((pulse) => pulse.seq > dashboard.live_seq);
-      let next: View = { stats: dashboard.stats, heatmap: dashboard.heatmap };
-      for (const pulse of buffer.current) {
-        next = applyPulse(next.stats, next.heatmap, pulse, dashboard.live_seq) ?? next;
-      }
-      setView(next);
+      setView(mergeBatch({ source, stats: dashboard.stats, heatmap: dashboard.heatmap, seq: dashboard.live_seq }, buffer.current));
       setError(null);
     } catch (cause) {
       if (current === generation.current) {
@@ -89,7 +119,13 @@ export function useDashboard(request: StatsRequest, reloadKey: string) {
   }, []);
 
   const scheduleRefresh = useCallback(() => {
-    if (pendingRefresh.current !== null) {
+    // The first successful write after midnight can include yesterday's last
+    // events, even if the day check already loaded a pre-write snapshot.
+    const previousDay = lastFlushDay.current;
+    const today = todayIso();
+    lastFlushDay.current = today;
+    const { request: { end }, source } = context.current;
+    if (source === "demo" || pendingRefresh.current !== null || (end && end < today && end < previousDay)) {
       return;
     }
     const wait = Math.max(0, FLUSH_REFRESH_MS - (Date.now() - lastRefresh.current));
@@ -101,26 +137,39 @@ export function useDashboard(request: StatsRequest, reloadKey: string) {
     }, wait);
   }, [refresh]);
 
+  const cancelPending = useCallback(() => {
+    if (pendingLive.current !== null) window.clearTimeout(pendingLive.current);
+    if (pendingRefresh.current !== null) window.clearTimeout(pendingRefresh.current);
+    pendingRefresh.current = pendingLive.current = null;
+  }, []);
+
+  const resetAndRefresh = useCallback(() => {
+    cancelPending();
+    buffer.current = [];
+    queued.current = [];
+    setLoading(true);
+    setError(null);
+    setView(emptyView(context.current.source));
+    return refresh();
+  }, [cancelPending, refresh]);
+
   // Reload whenever the range or data source changes.
   const requestKey = JSON.stringify(request);
   useEffect(() => {
-    buffer.current = [];
-    void refresh();
-  }, [requestKey, reloadKey, refresh]);
-
-  useEffect(
-    () => () => {
-      if (pendingRefresh.current !== null) {
-        window.clearTimeout(pendingRefresh.current);
-      }
-    },
-    [],
-  );
+    void resetAndRefresh();
+    return () => {
+      generation.current++;
+      cancelPending();
+    };
+  }, [requestKey, reloadKey, resetAndRefresh, cancelPending]);
 
   const onPulse = useCallback(
     () =>
       onLivePulse((pulse) => {
+        const { request, source } = context.current;
+        if (source === "demo") return;
         liveBus.emit(pulse);
+        if (pulse.date && request.end && pulse.date > request.end) return;
         if (!hasCounts(pulse)) {
           return;
         }
@@ -128,9 +177,15 @@ export function useDashboard(request: StatsRequest, reloadKey: string) {
         if (buffer.current.length > PULSE_BUFFER_LIMIT) {
           buffer.current.splice(0, buffer.current.length - PULSE_BUFFER_LIMIT);
         }
-        setView((previous) =>
-          applyPulse(previous.stats, previous.heatmap, pulse, baseSeq.current) ?? previous,
-        );
+        queued.current.push(pulse);
+        if (pendingLive.current === null) {
+          pendingLive.current = window.setTimeout(() => {
+            pendingLive.current = null;
+            const batch = queued.current;
+            queued.current = [];
+            setView((previous) => mergeBatch(previous, batch));
+          }, 150);
+        }
       }),
     [],
   );
@@ -171,5 +226,13 @@ export function useDashboard(request: StatsRequest, reloadKey: string) {
     return () => window.clearInterval(timer);
   }, [refresh]);
 
-  return { ...view, loading, error, refresh };
+  // The source label switches one render before the reload effect runs.
+  const matches = view.source === reloadKey;
+  return {
+    ...(matches ? view : emptyView(reloadKey)),
+    loading: !matches || loading,
+    error: matches ? error : null,
+    refresh,
+    afterClear: resetAndRefresh,
+  };
 }

@@ -10,6 +10,7 @@
 //! pulse), drain the aggregation buckets and read [`LiveTracker::last_seq`];
 //! after the write succeeds, pass that sequence to `confirm_flushed`.
 
+use crate::aggregation::WheelSteps;
 use crate::keys::key_id_string;
 use crate::models::{ButtonCount, InputEvent, KeyCount, LivePulse, RawInputEvent};
 use chrono::NaiveDate;
@@ -17,6 +18,7 @@ use chrono::NaiveDate;
 #[derive(Debug, Default)]
 pub struct LiveTracker {
     pending: LivePulse,
+    wheel_steps: WheelSteps,
     last_seq: u64,
     flushed_seq: u64,
 }
@@ -95,7 +97,7 @@ impl LiveTracker {
                 pulse.click_cells.extend(click_cell);
             }
             InputEvent::Wheel { delta_y } => {
-                let steps = delta_y.abs() / wheel_unit.max(f64::EPSILON);
+                let steps = self.wheel_steps.count(date, *delta_y, wheel_unit);
                 if *delta_y > 0.0 {
                     pulse.wheel_up += steps;
                 } else {
@@ -135,6 +137,8 @@ impl LiveTracker {
     /// Forgets unsent counts, e.g. after statistics were cleared.
     pub fn discard_counts(&mut self) {
         self.pending.clear_counts();
+        self.pending.down.clear();
+        self.wheel_steps = WheelSteps::default();
         self.flushed_seq = self.last_seq;
     }
 }
@@ -169,6 +173,29 @@ mod tests {
     #[test]
     fn empty_tracker_emits_nothing() {
         assert!(LiveTracker::new().take().is_none());
+    }
+
+    #[test]
+    fn live_wheel_pulses_match_drained_whole_steps_in_both_directions() {
+        use crate::aggregation::{AggregationState, WHEEL_UNIT};
+        use chrono::{Local, Utc};
+
+        let mut tracker = LiveTracker::new();
+        let mut aggregation = AggregationState::new(100.0, 100.0, WHEEL_UNIT);
+        let now = Utc::now();
+        let date = now.with_timezone(&Local).date_naive();
+        for delta_y in [60.0, -30.0, 60.0, -210.0, 60.0] {
+            let event = InputEvent::Wheel { delta_y };
+            tracker.observe_counted(&event, date, None, WHEEL_UNIT);
+            aggregation.ingest(event, now);
+            let pulse = tracker.take().unwrap_or_default();
+            let metrics = aggregation.drain().pop().unwrap().metrics;
+            assert_eq!(pulse.wheel_up, metrics.wheel_up);
+            assert_eq!(pulse.wheel_down, metrics.wheel_down);
+        }
+        tracker.discard_counts();
+        tracker.observe_counted(&InputEvent::Wheel { delta_y: 60.0 }, date, None, WHEEL_UNIT);
+        assert!(tracker.take().is_none());
     }
 
     #[test]

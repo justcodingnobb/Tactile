@@ -8,6 +8,11 @@ use tauri::Emitter;
 /// the next attempt. Returns whether data was written.
 pub fn flush(state: &RuntimeState) -> Result<bool, String> {
     let _flush = lock(&state.flush_lock);
+    flush_locked(state)
+}
+
+/// Caller holds flush_lock, possibly through an operation using the snapshot.
+pub(crate) fn flush_locked(state: &RuntimeState) -> Result<bool, String> {
     let (buckets, seq, pulse) = {
         let mut capture = lock(&state.capture);
         // Send what the UI has not seen yet before the counts move to storage,
@@ -21,7 +26,7 @@ pub fn flush(state: &RuntimeState) -> Result<bool, String> {
         && state.live_enabled.load(std::sync::atomic::Ordering::SeqCst)
         && state.has_main_window()
     {
-        let _ = state.app.emit(EVENT_LIVE, &pulse);
+        let _ = state.app.emit_to("main", EVENT_LIVE, &pulse);
     }
     if buckets.is_empty() {
         lock(&state.capture).live.confirm_flushed(seq);
@@ -62,10 +67,15 @@ pub fn flush(state: &RuntimeState) -> Result<bool, String> {
 pub fn clear_all(state: &RuntimeState) -> Result<(), String> {
     let _flush = lock(&state.flush_lock);
     let mut capture = lock(&state.capture);
+    if state.is_demo() {
+        return Err("demo mode does not modify real data".into());
+    }
     let result = lock(&state.store)
         .clear_range(None)
         .map_err(|error| error.to_string());
     if result.is_ok() {
+        state.gate.discard_pending();
+        capture.reset_input();
         capture.aggregation.reset_metrics();
         capture.retry_buckets.clear();
         capture.live.discard_counts();

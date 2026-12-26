@@ -7,6 +7,7 @@ import {
   type Update,
 } from "@tauri-apps/plugin-updater";
 import { demoStats, makeEmptyStats } from "./demo";
+import type { Studies, StudyAction } from "./studies";
 import { downloadProgress, type UpdateInfo } from "./updater";
 import type {
   AppSettings,
@@ -57,6 +58,7 @@ if (previewSection) {
 function fallbackStatus(): CaptureState {
   return {
     status: mockState.paused ? "paused" : "active",
+    paused: mockState.paused,
     message: mockState.demo ? "demo" : null,
     secure_input: false,
     demo_mode: mockState.demo,
@@ -78,6 +80,26 @@ async function call<T>(command: string, args?: InvokeArgs): Promise<T> {
   } catch (cause) {
     throw toError(cause);
   }
+}
+
+export async function studyAction(action: StudyAction, demo: boolean): Promise<Studies> {
+  if (demo) {
+    if (action.type !== "read") throw new Error("Read-only demo");
+    const { key_presses, clicks, distance_px, active_seconds, shortcut_presses } = demoStats.totals;
+    const after = {
+      start: "2026-10-20", end: "2026-10-26", recorded_days: 7, arrows: 0,
+      key_presses, clicks, distance_px, active_seconds, shortcut_presses,
+    };
+    return {
+      simulation: null,
+      experiments: [{
+        id: 1, goal: "shortcuts", days: 7, complete: true, after,
+        before: { ...after, start: "2026-10-13", end: "2026-10-19", key_presses: 44897, shortcut_presses: 4697 },
+      }],
+    };
+  }
+  if (!isTauri && action.type === "read") return { simulation: null, experiments: [] };
+  return call<Studies>("study_action", { action });
 }
 
 export function emptyHeatmap(): Heatmap {
@@ -138,7 +160,7 @@ export function subscribe<T>(event: string, handler: (payload: T) => void): Prom
   if (!isTauri) {
     return Promise.resolve(() => undefined);
   }
-  return listen<T>(event, (message) => handler(message.payload));
+  return listen<T>(event, (message) => handler(message.payload), { target: "main" });
 }
 
 export const onLivePulse = (handler: (pulse: LivePulse) => void) =>

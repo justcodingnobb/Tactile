@@ -1,7 +1,7 @@
 import { SeriesChart } from "../components/Charts";
 import { Delta, EmptyState, MetricLabel, SectionHeading, Segmented } from "../components/Primitives";
 import type { Dictionary } from "../i18n";
-import { compactNumber, todayIso, type Language } from "../lib/format";
+import { compactNumber, formatDateRange, hourlyCoverage, todayIso, type Language } from "../lib/format";
 import type { HourlyPoint, RangePreset, StatsSnapshot } from "../types";
 
 export type TrendMetric = "distance_px" | "key_presses" | "clicks" | "active_seconds";
@@ -31,7 +31,8 @@ export function TrendsPage({
   onCustomStart: (date: string) => void;
   onCustomEnd: (date: string) => void;
 }) {
-  const maxHour = stats.hourly.reduce<HourlyPoint | null>(
+  const hours = hourlyCoverage(stats.data_coverage, language);
+  const maxHour = hours.available && stats.hourly.reduce<HourlyPoint | null>(
     (best, point) => (point.events > (best?.events ?? 0) ? point : best),
     null,
   );
@@ -43,7 +44,7 @@ export function TrendsPage({
         subtitle={t.trends.subtitle}
         action={
           <div className="peak-badge">
-            <span>{language === "zh" ? "高峰时段" : "PEAK HOUR"}</span>
+            <span>{language === "zh" ? "击键与点击高峰" : "KEY & CLICK PEAK"}</span>
             <strong>{maxHour ? `${`${maxHour.hour}`.padStart(2, "0")}:00` : "—"}</strong>
           </div>
         }
@@ -107,6 +108,12 @@ export function TrendsPage({
                 }
               />
             </div>
+            {stats.comparison_range && (
+              <p className="fine-print">
+                {language === "zh" ? "对比日期 · " : "Compared with · "}
+                {formatDateRange(stats.comparison_range.start_local_day, stats.comparison_range.end_local_day, language)}
+              </p>
+            )}
             <SeriesChart
               data={stats.series}
               metric={metric}
@@ -120,7 +127,8 @@ export function TrendsPage({
               <MetricLabel>{t.trends.hour}</MetricLabel>
               <span className="mono-label">00 / 23</span>
             </div>
-            <div className="hour-bars">
+            {hours.note && <p>{hours.note}</p>}
+            {hours.available && <div className="hour-bars">
               {stats.hourly.map((point) => {
                 const max = hourMax;
                 return (
@@ -134,7 +142,7 @@ export function TrendsPage({
                   </div>
                 );
               })}
-            </div>
+            </div>}
           </section>
         </>
       )}

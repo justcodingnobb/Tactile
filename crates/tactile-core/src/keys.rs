@@ -36,13 +36,12 @@ pub fn classify_key_press(
     }
 
     let label = display_key_label(code.0, character);
-    let modifier_participates = modifiers.control || modifiers.alt || modifiers.meta;
-    let shift_letter = modifiers.shift
-        && character
-            .map(|ch| ch.is_alphabetic() && !ch.is_lowercase())
-            .unwrap_or(false);
-    let shortcut = modifier_participates
-        || (modifiers.shift && !shift_letter && !is_shift_character(character));
+    // Shift on a printable physical key is ordinary typing, independent of
+    // keyboard layout, Caps Lock and whether a platform supplies a character.
+    let shortcut = modifiers.control
+        || modifiers.alt
+        || modifiers.meta
+        || (modifiers.shift && kind != KeyKind::Character);
 
     Some(KeyPress {
         identity: KeyIdentity {
@@ -251,15 +250,15 @@ pub fn key_kind(code: u32) -> KeyKind {
         0x007f => KeyKind::Delete,
         0x0025..=0x0028 => KeyKind::Arrow,
         0xf700..=0xf7ff => KeyKind::Function,
-        0x0030..=0x0039 | 0x0041..=0x005a => KeyKind::Character,
+        0x0030..=0x0039
+        | 0x0041..=0x005a
+        | 0x0060..=0x006b
+        | 0x006d..=0x006f
+        | 0x00ba..=0x00c0
+        | 0x00db..=0x00de
+        | 0x00e2 => KeyKind::Character,
         _ => KeyKind::Other,
     }
-}
-
-fn is_shift_character(character: Option<char>) -> bool {
-    character
-        .map(|ch| "~!@#$%^&*()_+{}|:\"<>?".contains(ch) && !ch.is_lowercase())
-        .unwrap_or(false)
 }
 
 fn special_function_label(code: u32) -> Option<String> {
@@ -323,7 +322,7 @@ mod tests {
     #[test]
     fn shifted_symbol_is_not_a_shortcut() {
         let result = classify_key_press(
-            KeyId(0x0021),
+            KeyId(0x0031),
             Some('!'),
             ModifierSet {
                 shift: true,
@@ -332,6 +331,38 @@ mod tests {
         )
         .unwrap();
         assert!(!result.shortcut);
+    }
+
+    #[test]
+    fn shifted_physical_keys_distinguish_typing_from_shortcuts() {
+        let shift = ModifierSet {
+            shift: true,
+            ..mods()
+        };
+        for code in [0x41, 0x31, 0xbd, 0xdb, 0xc0, 0xe2, 0x61, 0x6a, 0x6e] {
+            for character in [None, Some('a'), Some('!')] {
+                let press = classify_key_press(KeyId(code), character, shift).unwrap();
+                assert!(!press.shortcut, "code {code:#x}");
+            }
+        }
+        for code in [0x09, 0x0d, 0x20, 0x21, 0x25, 0x6c, 0x7f, 0xf704] {
+            let press = classify_key_press(KeyId(code), None, shift).unwrap();
+            assert!(press.shortcut, "code {code:#x}");
+        }
+        for modifiers in [
+            ModifierSet {
+                control: true,
+                ..shift
+            },
+            ModifierSet { alt: true, ..shift },
+            ModifierSet {
+                meta: true,
+                ..shift
+            },
+        ] {
+            let press = classify_key_press(KeyId(0x41), None, modifiers).unwrap();
+            assert!(press.shortcut);
+        }
     }
 
     #[test]

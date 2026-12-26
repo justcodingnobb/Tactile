@@ -29,8 +29,9 @@ export const ShareCard = forwardRef<
         <p>{language === "zh" ? "鼠标累计距离" : "MOUSE DISTANCE"}</p>
         <div className="share-distance">
           <strong>{formatDistance(stats.totals.distance_km, language)}</strong>
-          <span>KM</span>
+          {stats.totals.distance_km >= 0.1 && <span>KM</span>}
         </div>
+        {stats.range && <p>{stats.range.start_local_day} — {stats.range.end_local_day}</p>}
         <div className="share-metrics">
           <div>
             <span>{language === "zh" ? "击键" : "KEYS"}</span>

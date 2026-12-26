@@ -1,4 +1,5 @@
 import { Download, Mouse, Pause, Play, RefreshCw } from "lucide-react";
+import { BreakPreferences } from "../components/BreakPreferences";
 import { MetricLabel, SectionHeading, Segmented, StatusDot, Toggle } from "../components/Primitives";
 import type { Dictionary } from "../i18n";
 import { formatBytes, type Language } from "../lib/format";
@@ -84,8 +85,8 @@ export function SettingsPage({
               onClick={onTogglePause}
               disabled={demo}
             >
-              {status.status === "paused" ? <Play size={14} /> : <Pause size={14} />}
-              {status.status === "paused" ? t.actions.resume : t.actions.pause}
+              {status.paused ? <Play size={14} /> : <Pause size={14} />}
+              {status.paused ? t.actions.resume : t.actions.pause}
             </button>
           </div>
           {status.status === "permission_required" && (
@@ -210,6 +211,13 @@ export function SettingsPage({
             </p>
           )}
         </section>
+
+        <BreakPreferences
+          value={settings.breaks}
+          demo={demo}
+          language={language}
+          onChange={(breaks) => void onSettings({ breaks })}
+        />
 
         <section className="setting-block paper-card">
           <MetricLabel>{t.settings.privacy}</MetricLabel>

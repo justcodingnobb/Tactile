@@ -29,11 +29,23 @@ GitHub; it sends no statistics and can be disabled in Settings.
 - **Mouse activity:** travel distance, button mix, wheel direction, and a
   24 x 16 click heatmap normalized to the main display.
 - **Keyboard activity:** per-physical-key press counts, top keys, a keyboard
-  heatmap, and the share of presses that used a modifier. While the window is
+  heatmap, and the share of presses classified as shortcuts. While the window is
   open, the heatmap lights each key as it is pressed and the counts and ranking
   update live, so it doubles as a key tester.
 - **Time views:** today, this week, this month, this year, or a custom range,
   with daily trends, hourly distribution, and previous-period comparisons.
+- **Keyboard fit** compares dedicated-key coverage across six sample layouts
+  from 104 to 60 keys. Start a simulation in Lab to count presses that would
+  need an alternative. Unmapped keys are excluded. Tactile leaves input alone
+  and cannot identify specific keyboards, Fn layers or remaps.
+- **Habit experiments** compare shortcut share, arrow-key share, clicks or
+  pointer distance per 1,000 keystrokes. Choose a local start date and 7, 14
+  or 28 days. Lab compares the elapsed calendar days with an equally long
+  preceding period and shows how many days have records. Today is provisional.
+- **Break reminders** are off by default. When enabled, the default is a
+  reminder at a 10-second pause after 45 minutes of use. Snooze for five
+  minutes or skip the round. Five minutes of inactivity, pausing capture,
+  demo mode or quitting resets the timer. Both thresholds are configurable.
 - **Local by design:** no account, cloud sync, analytics, typed text, shortcut
   sequences, app names, window titles, screen contents, or raw pointer paths.
 - **Desktop behavior:** pause and resume capture, global shortcuts, a tray menu,
@@ -202,18 +214,25 @@ as normal releases so `releases/latest` resolves to their `latest.json`.
 
 ## Data & Privacy
 
-Tactile stores only aggregate counters in `tactile.db` under the
-per-user application-data directory:
+Active seconds count distinct seconds with input. Modifier-only presses are
+excluded. Shortcuts include Ctrl, Alt or Cmd/Win combinations and Shift with
+controls such as Space or an arrow. Shift alone with letters, digits or
+punctuation is ordinary typing. Older aggregates lack the detail to reclassify
+them, so comparisons spanning an upgrade can mix counting rules.
+
+Tactile stores the following in `tactile.db` in the per-user application-data directory.
 
 - Minute buckets: retained for 48 hours.
-- Hourly aggregates: retained for 90 days.
+- Hourly aggregates: retained for 90 days. Partial coverage is marked on charts.
 - Daily aggregates and daily key/click summaries: retained until cleared.
-- Settings: theme, language, startup, shortcuts, onboarding state, and the
-  update-check preference.
+- Lab stores simulation layout, start and end times, per-key totals and
+  experiment goals, start dates and durations until deleted.
+- Preferences include theme, language, startup, shortcuts, onboarding,
+  updates and reminders. The break timer lives in memory only.
 
-The database is not encrypted by the application; it relies on operating-system
-account and disk permissions. Clearing data from Settings currently removes all
-application statistics, not a selected date range. OS backups may retain copies.
+The database relies on operating-system account and disk permissions without
+additional app encryption. Clearing data from Settings removes all statistics,
+simulations and experiments. Preferences remain. OS backups may retain copies.
 
 See [PRIVACY.md](PRIVACY.md) for the full data inventory and limitations.
 

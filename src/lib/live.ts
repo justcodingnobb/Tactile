@@ -32,18 +32,25 @@ export function applyPulse(
     const field = `${button.button === "other_side" ? "other" : button.button}_clicks` as const;
     totals[field] += button.count;
   }
-  const series = stats.series.some((point) => point.date === pulse.date)
-    ? stats.series.map((point) =>
-        point.date === pulse.date
-          ? {
-              ...point,
-              key_presses: point.key_presses + presses,
-              clicks: point.clicks + clicks,
-              distance_px: point.distance_px + pulse.distance_px,
-            }
-          : point,
-      )
-    : stats.series;
+  const series = stats.series.slice();
+  const last = series.at(-1);
+  // Normally only today's point changes. The first pulse can arrive before
+  // SQLite has a row for today, including just after a data clear.
+  const index = last?.date === pulse.date
+    ? series.length - 1
+    : series.findIndex((point) => point.date === pulse.date);
+  if (index >= 0) {
+    const point = series[index];
+    series[index] = {
+      ...point,
+      key_presses: point.key_presses + presses,
+      clicks: point.clicks + clicks,
+      distance_px: point.distance_px + pulse.distance_px,
+    };
+  } else if (pulse.date) {
+    series.push({ date: pulse.date, key_presses: presses, clicks, distance_px: pulse.distance_px, active_seconds: 0 });
+    if (last && last.date > pulse.date) series.sort((a, b) => a.date.localeCompare(b.date));
+  }
   return {
     stats: {
       ...stats,

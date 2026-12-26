@@ -1,7 +1,8 @@
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { act } from "react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as ipc from "../lib/ipc";
 import App from "../App";
 import { demoStats } from "../lib/demo";
 import { mockState, previewHeatmap } from "../lib/ipc";
@@ -26,6 +27,18 @@ describe("Tactile app", () => {
 
   afterEach(() => {
     cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it("can resume a paused capture even while a storage fault is displayed", async () => {
+    const user = userEvent.setup();
+    mockState.settings.onboarding_complete = true;
+    mockState.paused = true;
+    const status = await ipc.getCaptureStatus();
+    vi.spyOn(ipc, "getCaptureStatus").mockResolvedValue({ ...status, status: "storage_error" });
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Resume" }));
+    expect(mockState.paused).toBe(false);
   });
 
   it("shows the privacy-first onboarding on first launch", async () => {

@@ -23,6 +23,7 @@ import { useUpdater } from "./useUpdater";
 
 const initialStatus: CaptureState = {
   status: "active",
+  paused: false,
   message: null,
   secure_input: false,
   demo_mode: false,
@@ -102,11 +103,11 @@ export function useAppControl(notify: (message: string) => void) {
 
   const togglePause = useCallback(async () => {
     try {
-      setStatus(await pauseCapture(status.status !== "paused"));
+      setStatus(await pauseCapture(!status.paused));
     } catch {
       notify(tRef.current.errors.generic);
     }
-  }, [notify, status.status]);
+  }, [notify, status.paused]);
 
   const finishOnboarding = useCallback(async () => {
     setOnboarding(false);

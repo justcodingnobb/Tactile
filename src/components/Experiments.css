@@ -1,0 +1,158 @@
+.experiments {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+  container-type: inline-size;
+  padding: clamp(16px, 2vw, 28px);
+  background: var(--paper-soft);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+}
+
+.experiment-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.experiment-row > span {
+  font-size: var(--fs-sm);
+  color: var(--ink-soft);
+}
+
+.experiments select,
+.experiments input {
+  min-width: 0;
+  padding: 6px 10px;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  min-height: 34px;
+}
+
+.experiments select:focus-visible {
+  outline: 2px solid var(--orange);
+  outline-offset: 3px;
+}
+
+.experiment-row > select {
+  flex: 1 1 340px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+}
+
+.experiment-form {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  font-size: var(--fs-sm);
+}
+
+.experiment-form > :not(.experiment-row) {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+
+.experiment-form .experiment-row {
+  grid-column: 1 / -1;
+  justify-content: space-between;
+}
+
+.experiment-form + .experiment-comparison {
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+
+.experiment-progress {
+  display: flex;
+  flex: 1;
+  gap: 3px;
+}
+
+.experiment-progress span {
+  height: 7px;
+  flex: 1;
+  background: var(--line);
+  border-radius: 2px;
+}
+
+.experiment-progress .filled {
+  background: var(--orange);
+}
+
+.experiment-metrics {
+  margin: 18px 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.experiment-metrics > div {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: clamp(12px, 2cqi, 22px);
+  font-size: var(--fs-sm);
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.experiment-metrics > div + div {
+  border-left: 1px solid var(--line);
+}
+
+.experiment-metrics > div:last-child {
+  color: #ece9df;
+  background: var(--heat-bg);
+}
+
+.experiment-metrics strong {
+  margin: 4px 0;
+  color: var(--ink);
+  font: 600 clamp(24px, 4cqi, 42px)/1.15 var(--font-display);
+  overflow-wrap: anywhere;
+}
+
+.experiment-metrics > div:last-child strong {
+  color: var(--lime);
+}
+
+.experiment-metrics small {
+  font: 500 var(--fs-base) var(--font-body);
+}
+
+.experiment-notes {
+  color: var(--ink-soft);
+  font-size: var(--fs-sm);
+}
+
+.experiment-notes p {
+  margin: 4px 0 0;
+}
+
+.experiment-delete {
+  justify-content: flex-end;
+}
+
+@container (max-width: 640px) {
+  .experiment-form,
+  .experiment-metrics {
+    grid-template-columns: 1fr;
+  }
+
+  .experiment-metrics > div + div {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+
+  .experiment-form .segmented button {
+    flex: 1;
+  }
+}

@@ -20,6 +20,7 @@ export type RangePreset = "today" | "week" | "month" | "year" | "custom";
 
 export interface CaptureState {
   status: CaptureStatus;
+  paused: boolean;
   message: string | null;
   secure_input: boolean;
   demo_mode: boolean;
@@ -82,6 +83,9 @@ export interface ButtonCount {
 }
 
 export interface Coverage {
+  hourly_start: string | null;
+  hourly_end: string | null;
+  hourly_partial: boolean;
   minute_retention_hours: number;
   hour_retention_days: number;
   database_bytes: number;
@@ -107,7 +111,14 @@ export interface Heatmap {
   filtered_total: number;
 }
 
+export interface BreakSettings {
+  enabled: boolean;
+  minutes: number;
+  idle_minutes: number;
+}
+
 export interface AppSettings {
+  breaks?: BreakSettings;
   launch_at_login: boolean;
   check_updates: boolean;
   theme: ThemePreference;
@@ -127,6 +138,7 @@ export type AppSection =
   | "mouse"
   | "keyboard"
   | "trends"
+  | "studies"
   | "settings";
 
 export interface StatsRequest {

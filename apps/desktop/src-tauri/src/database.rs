@@ -1,19 +1,22 @@
-use chrono::{DateTime, Local, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, Local, NaiveDate, TimeZone, Timelike, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::fs;
 use std::path::{Path, PathBuf};
-use tactile_core::aggregation::{HEATMAP_COLUMNS, HEATMAP_ROWS};
+use tactile_core::aggregation::{HEATMAP_COLUMNS, HEATMAP_ROWS, previous_range};
 use tactile_core::models::{
     AggregatedBucket, AppSettings, BucketMetrics, Coverage, Granularity, Heatmap, HourlyPoint,
-    StatsSnapshot, TimeRange,
+    StatsSnapshot, TimeRange, Totals,
 };
-use tactile_core::stats::{click_heatmap, summarize_buckets};
+use tactile_core::stats::{rank_keys, summarize_with_previous};
 use thiserror::Error;
+
+pub(crate) mod studies;
 
 const SCHEMA_VERSION: i64 = 4;
 /// Key id that older builds stored for the macOS globe/Fn key (keycode 179).
 const MISCOUNTED_FN_KEY: &str = "key_10b3";
 const HEATMAP_CELLS: usize = HEATMAP_COLUMNS * HEATMAP_ROWS;
+const HOUR_RETENTION_DAYS: i64 = 90;
 
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -25,6 +28,8 @@ pub enum StoreError {
     FutureSchema,
     #[error("settings could not be serialized")]
     SettingsSerialization,
+    #[error("invalid experiment dates or simulation state")]
+    InvalidStudy,
 }
 
 pub struct Store {
@@ -72,19 +77,15 @@ impl Store {
             return Ok(());
         }
         let tx = self.connection.transaction()?;
-        for bucket in buckets {
-            let timestamp = bucket.start_utc.timestamp();
-            let hour_timestamp = (timestamp / 3600) * 3600;
-            let day_timestamp = local_midnight_utc(bucket.local_date);
-            let key = (timestamp, bucket.local_date.to_string(), bucket.local_hour);
-            tx.execute(
+        {
+            let mut metrics = tx.prepare_cached(
                 "INSERT INTO bucket_metrics
                  (granularity, bucket_start_utc, local_date, local_hour, distance_px, wheel_up,
                   wheel_down, left_clicks, right_clicks, middle_clicks, side1_clicks,
                   side2_clicks, other_clicks,
                   key_presses, shortcut_presses, active_seconds)
-                 VALUES ('minute', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
-                         ?14, ?15)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
+                         ?14, ?15, ?16)
                  ON CONFLICT(granularity, bucket_start_utc) DO UPDATE SET
                   distance_px = bucket_metrics.distance_px + excluded.distance_px,
                   wheel_up = bucket_metrics.wheel_up + excluded.wheel_up,
@@ -98,135 +99,32 @@ impl Store {
                   key_presses = bucket_metrics.key_presses + excluded.key_presses,
                   shortcut_presses = bucket_metrics.shortcut_presses + excluded.shortcut_presses,
                   active_seconds = bucket_metrics.active_seconds + excluded.active_seconds",
-                params![
-                    key.0,
-                    key.1,
-                    key.2,
-                    bucket.metrics.distance_px,
-                    bucket.metrics.wheel_up,
-                    bucket.metrics.wheel_down,
-                    bucket.metrics.left_clicks,
-                    bucket.metrics.right_clicks,
-                    bucket.metrics.middle_clicks,
-                    bucket.metrics.side1_clicks,
-                    bucket.metrics.side2_clicks,
-                    bucket.metrics.other_clicks,
-                    bucket.metrics.key_presses,
-                    bucket.metrics.shortcut_presses,
-                    bucket.metrics.active_seconds
-                ],
             )?;
-            tx.execute(
-                "INSERT INTO bucket_metrics
-                 (granularity, bucket_start_utc, local_date, local_hour, distance_px, wheel_up,
-                  wheel_down, left_clicks, right_clicks, middle_clicks, side1_clicks,
-                  side2_clicks, other_clicks, key_presses, shortcut_presses, active_seconds)
-                 VALUES ('hour', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
-                         ?14, ?15)
-                 ON CONFLICT(granularity, bucket_start_utc) DO UPDATE SET
-                  distance_px = bucket_metrics.distance_px + excluded.distance_px,
-                  wheel_up = bucket_metrics.wheel_up + excluded.wheel_up,
-                  wheel_down = bucket_metrics.wheel_down + excluded.wheel_down,
-                  left_clicks = bucket_metrics.left_clicks + excluded.left_clicks,
-                  right_clicks = bucket_metrics.right_clicks + excluded.right_clicks,
-                  middle_clicks = bucket_metrics.middle_clicks + excluded.middle_clicks,
-                  side1_clicks = bucket_metrics.side1_clicks + excluded.side1_clicks,
-                  side2_clicks = bucket_metrics.side2_clicks + excluded.side2_clicks,
-                  other_clicks = bucket_metrics.other_clicks + excluded.other_clicks,
-                  key_presses = bucket_metrics.key_presses + excluded.key_presses,
-                  shortcut_presses = bucket_metrics.shortcut_presses + excluded.shortcut_presses,
-                  active_seconds = bucket_metrics.active_seconds + excluded.active_seconds",
-                params![
-                    hour_timestamp,
-                    key.1,
-                    key.2,
-                    bucket.metrics.distance_px,
-                    bucket.metrics.wheel_up,
-                    bucket.metrics.wheel_down,
-                    bucket.metrics.left_clicks,
-                    bucket.metrics.right_clicks,
-                    bucket.metrics.middle_clicks,
-                    bucket.metrics.side1_clicks,
-                    bucket.metrics.side2_clicks,
-                    bucket.metrics.other_clicks,
-                    bucket.metrics.key_presses,
-                    bucket.metrics.shortcut_presses,
-                    bucket.metrics.active_seconds
-                ],
-            )?;
-            tx.execute(
-                "INSERT INTO bucket_metrics
-                 (granularity, bucket_start_utc, local_date, local_hour, distance_px, wheel_up,
-                  wheel_down, left_clicks, right_clicks, middle_clicks, side1_clicks,
-                  side2_clicks, other_clicks, key_presses, shortcut_presses, active_seconds)
-                 VALUES ('day', ?1, ?2, 0, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
-                         ?14)
-                 ON CONFLICT(granularity, bucket_start_utc) DO UPDATE SET
-                  distance_px = bucket_metrics.distance_px + excluded.distance_px,
-                  wheel_up = bucket_metrics.wheel_up + excluded.wheel_up,
-                  wheel_down = bucket_metrics.wheel_down + excluded.wheel_down,
-                  left_clicks = bucket_metrics.left_clicks + excluded.left_clicks,
-                  right_clicks = bucket_metrics.right_clicks + excluded.right_clicks,
-                  middle_clicks = bucket_metrics.middle_clicks + excluded.middle_clicks,
-                  side1_clicks = bucket_metrics.side1_clicks + excluded.side1_clicks,
-                  side2_clicks = bucket_metrics.side2_clicks + excluded.side2_clicks,
-                  other_clicks = bucket_metrics.other_clicks + excluded.other_clicks,
-                  key_presses = bucket_metrics.key_presses + excluded.key_presses,
-                  shortcut_presses = bucket_metrics.shortcut_presses + excluded.shortcut_presses,
-                  active_seconds = bucket_metrics.active_seconds + excluded.active_seconds",
-                params![
-                    day_timestamp,
-                    key.1,
-                    bucket.metrics.distance_px,
-                    bucket.metrics.wheel_up,
-                    bucket.metrics.wheel_down,
-                    bucket.metrics.left_clicks,
-                    bucket.metrics.right_clicks,
-                    bucket.metrics.middle_clicks,
-                    bucket.metrics.side1_clicks,
-                    bucket.metrics.side2_clicks,
-                    bucket.metrics.other_clicks,
-                    bucket.metrics.key_presses,
-                    bucket.metrics.shortcut_presses,
-                    bucket.metrics.active_seconds
-                ],
-            )?;
-            for (index, value) in bucket.metrics.click_cells.iter().enumerate() {
-                if *value == 0 {
-                    continue;
-                }
-                tx.execute(
-                    "INSERT INTO bucket_click_cells (bucket_start_utc, cell_index, count)
+            let mut minute_cell = tx.prepare_cached(
+                "INSERT INTO bucket_click_cells (bucket_start_utc, cell_index, count)
                      VALUES (?1, ?2, ?3)
                      ON CONFLICT(bucket_start_utc, cell_index)
                      DO UPDATE SET count = bucket_click_cells.count + excluded.count",
-                    params![key.0, index as i64, to_sql_count(*value)],
-                )?;
-                tx.execute(
-                    "INSERT INTO daily_click_cells (local_date, cell_index, count)
+            )?;
+            let mut daily_cell = tx.prepare_cached(
+                "INSERT INTO daily_click_cells (local_date, cell_index, count)
                      VALUES (?1, ?2, ?3)
                      ON CONFLICT(local_date, cell_index)
                      DO UPDATE SET count = daily_click_cells.count + excluded.count",
-                    params![key.1, index as i64, to_sql_count(*value)],
-                )?;
-            }
-            for (key_id, count) in &bucket.metrics.keys {
-                tx.execute(
-                    "INSERT INTO bucket_keys (bucket_start_utc, key_id, count)
+            )?;
+            let mut minute_key = tx.prepare_cached(
+                "INSERT INTO bucket_keys (bucket_start_utc, key_id, count)
                      VALUES (?1, ?2, ?3)
                      ON CONFLICT(bucket_start_utc, key_id)
                      DO UPDATE SET count = bucket_keys.count + excluded.count",
-                    params![key.0, key_id, (*count).min(i64::MAX as u64) as i64],
-                )?;
-                tx.execute(
-                    "INSERT INTO daily_key_counts (local_date, key_id, count)
+            )?;
+            let mut daily_key = tx.prepare_cached(
+                "INSERT INTO daily_key_counts (local_date, key_id, count)
                      VALUES (?1, ?2, ?3)
                      ON CONFLICT(local_date, key_id)
                      DO UPDATE SET count = daily_key_counts.count + excluded.count",
-                    params![key.1, key_id, (*count).min(i64::MAX as u64) as i64],
-                )?;
-            }
-            tx.execute(
+            )?;
+            let mut daily = tx.prepare_cached(
                 "INSERT INTO bucket_daily
                  (local_date, distance_px, key_presses, clicks, active_seconds)
                  VALUES (?1, ?2, ?3, ?4, ?5)
@@ -235,8 +133,49 @@ impl Store {
                   key_presses = bucket_daily.key_presses + excluded.key_presses,
                   clicks = bucket_daily.clicks + excluded.clicks,
                   active_seconds = bucket_daily.active_seconds + excluded.active_seconds",
-                params![
-                    key.1,
+            )?;
+            for bucket in buckets {
+                let timestamp = bucket.start_utc.timestamp();
+                let hour_timestamp = local_hour_start(bucket.start_utc.with_timezone(&Local));
+                let day_timestamp = local_midnight_utc(bucket.local_date);
+                let date = bucket.local_date.to_string();
+                for (granularity, start, hour) in [
+                    ("minute", timestamp, bucket.local_hour),
+                    ("hour", hour_timestamp, bucket.local_hour),
+                    ("day", day_timestamp, 0),
+                ] {
+                    metrics.execute(params![
+                        granularity,
+                        start,
+                        date,
+                        hour,
+                        bucket.metrics.distance_px,
+                        bucket.metrics.wheel_up,
+                        bucket.metrics.wheel_down,
+                        bucket.metrics.left_clicks,
+                        bucket.metrics.right_clicks,
+                        bucket.metrics.middle_clicks,
+                        bucket.metrics.side1_clicks,
+                        bucket.metrics.side2_clicks,
+                        bucket.metrics.other_clicks,
+                        bucket.metrics.key_presses,
+                        bucket.metrics.shortcut_presses,
+                        bucket.metrics.active_seconds
+                    ])?;
+                }
+                for (index, value) in bucket.metrics.click_cells.iter().enumerate() {
+                    if *value == 0 {
+                        continue;
+                    }
+                    minute_cell.execute(params![timestamp, index as i64, to_sql_count(*value)])?;
+                    daily_cell.execute(params![date, index as i64, to_sql_count(*value)])?;
+                }
+                for (key_id, count) in &bucket.metrics.keys {
+                    minute_key.execute(params![timestamp, key_id, to_sql_count(*count)])?;
+                    daily_key.execute(params![date, key_id, to_sql_count(*count)])?;
+                }
+                daily.execute(params![
+                    date,
                     bucket.metrics.distance_px,
                     bucket.metrics.key_presses.min(i64::MAX as u64) as i64,
                     bucket
@@ -249,46 +188,103 @@ impl Store {
                         .saturating_add(bucket.metrics.other_clicks)
                         .min(i64::MAX as u64) as i64,
                     bucket.metrics.active_seconds.min(i64::MAX as u64) as i64,
-                ],
-            )?;
+                ])?;
+            }
         }
+        studies::record_trial(&tx, buckets)?;
         tx.commit()?;
         Ok(())
     }
 
     pub fn stats(&self, range: &TimeRange) -> Result<StatsSnapshot, StoreError> {
-        let mut buckets = self.day_buckets(range)?;
-        for bucket in &mut buckets {
-            bucket.metrics.keys.clear();
+        let buckets = self.day_buckets(range)?;
+        let previous = self.comparison_totals(&previous_range(range))?;
+        let mut stats = summarize_with_previous(&buckets, range, &previous);
+        if !buckets.is_empty() {
+            stats.keys = rank_keys(self.key_totals(range)?);
         }
-        if let Some(first) = buckets.first_mut() {
-            first.metrics.keys = self.key_totals(range)?;
-        }
-        let previous_range = previous_range(range);
-        let previous = self.stats_for_range(&previous_range)?;
-        let mut stats = summarize_buckets(&buckets, range, &previous);
-        stats.hourly = self.hourly_points(range)?;
-        stats.comparison_range = Some(previous_range);
-        stats.data_coverage = Some(Coverage {
-            minute_retention_hours: 48,
-            hour_retention_days: 90,
-            database_bytes: self.database_size(),
-        });
+        self.fill_hourly(range, &mut stats.hourly)?;
+        stats.data_coverage = Some(self.coverage(range, Utc::now())?);
         Ok(stats)
     }
 
-    fn stats_for_range(&self, range: &TimeRange) -> Result<Vec<AggregatedBucket>, StoreError> {
-        self.day_buckets(range)
+    fn coverage(&self, range: &TimeRange, now: DateTime<Utc>) -> Result<Coverage, StoreError> {
+        // A day can retain a few hours after its earlier hours have expired.
+        // Compare per day so an old overcount cannot hide gaps on other days.
+        let mut statement = self.connection.prepare_cached(
+            "WITH rows AS (
+                    SELECT local_date, granularity = 'hour' AS is_hour,
+                           CASE granularity WHEN 'day' THEN 1 ELSE -1 END AS sign,
+                           active_seconds, key_presses,
+                           left_clicks + right_clicks + middle_clicks + side1_clicks +
+                           side2_clicks + other_clicks AS clicks
+                    FROM bucket_metrics
+                    WHERE granularity IN ('day', 'hour') AND local_date BETWEEN ?1 AND ?2
+                 ), days AS (
+                    SELECT local_date, MAX(is_hour) AS has_hour,
+                           SUM(sign * active_seconds) > 0 OR SUM(sign * key_presses) > 0
+                           OR SUM(sign * clicks) > 0 AS missing
+                    FROM rows GROUP BY local_date
+                 )
+                 SELECT MIN(CASE WHEN has_hour THEN local_date END),
+                        MAX(CASE WHEN has_hour THEN local_date END),
+                        COALESCE(MAX(NOT has_hour OR missing), 0)
+                 FROM days",
+        )?;
+        let (first, last, missing): (Option<String>, Option<String>, bool) = statement.query_row(
+            params![
+                range.start_local_day.to_string(),
+                range.end_local_day.to_string()
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        let cutoff = (now - chrono::Duration::days(HOUR_RETENTION_DAYS))
+            .with_timezone(&Local)
+            .date_naive();
+        Ok(Coverage {
+            minute_retention_hours: 48,
+            hour_retention_days: HOUR_RETENTION_DAYS as u64,
+            database_bytes: self.database_size(),
+            hourly_start: first.and_then(|day| day.parse().ok()),
+            hourly_end: last.and_then(|day| day.parse().ok()),
+            hourly_partial: range.start_local_day <= cutoff || missing,
+        })
+    }
+
+    fn comparison_totals(&self, range: &TimeRange) -> Result<Totals, StoreError> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT COALESCE(SUM(distance_px), 0), COALESCE(SUM(key_presses), 0),
+                    COALESCE(SUM(left_clicks + right_clicks + middle_clicks +
+                                 side1_clicks + side2_clicks + other_clicks), 0),
+                    COALESCE(SUM(active_seconds), 0)
+             FROM bucket_metrics
+             WHERE granularity = 'day' AND local_date BETWEEN ?1 AND ?2",
+        )?;
+        Ok(statement.query_row(
+            params![
+                range.start_local_day.to_string(),
+                range.end_local_day.to_string()
+            ],
+            |row| {
+                Ok(Totals {
+                    distance_px: row.get(0)?,
+                    key_presses: row.get(1)?,
+                    clicks: row.get(2)?,
+                    active_seconds: row.get(3)?,
+                    ..Default::default()
+                })
+            },
+        )?)
     }
 
     fn day_buckets(&self, range: &TimeRange) -> Result<Vec<AggregatedBucket>, StoreError> {
-        let mut statement = self.connection.prepare(
+        let mut statement = self.connection.prepare_cached(
             "SELECT bucket_start_utc, local_date, local_hour, distance_px, wheel_up, wheel_down,
                     left_clicks, right_clicks, middle_clicks, side1_clicks, side2_clicks,
                     other_clicks, key_presses, shortcut_presses, active_seconds
              FROM bucket_metrics
              WHERE granularity = 'day' AND local_date BETWEEN ?1 AND ?2
-             ORDER BY bucket_start_utc",
+             ORDER BY local_date",
         )?;
         let rows = statement.query_map(
             params![
@@ -328,105 +324,72 @@ impl Store {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
-    fn hourly_points(&self, range: &TimeRange) -> Result<Vec<HourlyPoint>, StoreError> {
-        let mut statement = self.connection.prepare(
-            "SELECT local_hour, left_clicks, right_clicks, middle_clicks, side1_clicks,
-                    side2_clicks, other_clicks, key_presses, active_seconds
+    fn fill_hourly(&self, range: &TimeRange, points: &mut [HourlyPoint]) -> Result<(), StoreError> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT local_hour, SUM(left_clicks + right_clicks + middle_clicks + side1_clicks +
+                                    side2_clicks + other_clicks + key_presses), SUM(active_seconds)
              FROM bucket_metrics
-             WHERE granularity = 'hour' AND local_date BETWEEN ?1 AND ?2",
+             WHERE granularity = 'hour' AND local_date BETWEEN ?1 AND ?2
+             GROUP BY local_hour",
         )?;
-        let mut points = vec![HourlyPoint::default(); 24];
-        for (hour, point) in points.iter_mut().enumerate() {
-            point.hour = hour as u8;
-        }
-        for row in statement.query_map(
-            params![
-                range.start_local_day.to_string(),
-                range.end_local_day.to_string()
-            ],
-            |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, i64>(3)?,
-                    row.get::<_, i64>(4)?,
-                    row.get::<_, i64>(5)?,
-                    row.get::<_, i64>(6)?,
-                    row.get::<_, i64>(7)?,
-                    row.get::<_, i64>(8)?,
-                ))
-            },
-        )? {
-            let (hour, left, right, middle, side1, side2, other, keys, active_seconds) = row?;
-            if let Some(point) = points.get_mut(hour.clamp(0, 23) as usize) {
-                let events = [left, right, middle, side1, side2, other, keys]
-                    .into_iter()
-                    .map(|value| value.max(0) as u64)
-                    .fold(0_u64, u64::saturating_add);
-                point.events = point.events.saturating_add(events);
-                point.active_seconds = point
-                    .active_seconds
-                    .saturating_add(active_seconds.max(0) as u64);
+        let mut rows = statement.query(params![
+            range.start_local_day.to_string(),
+            range.end_local_day.to_string()
+        ])?;
+        while let Some(row) = rows.next()? {
+            if let Some(point) = points.get_mut(row.get::<_, usize>(0)?) {
+                point.events = row.get(1)?;
+                point.active_seconds = row.get(2)?;
             }
         }
-        Ok(points)
+        Ok(())
     }
 
     pub fn click_heatmap(&self, range: &TimeRange) -> Result<Heatmap, StoreError> {
         let mut cells = vec![0u64; HEATMAP_CELLS];
-        let mut statement = self.connection.prepare(
-            "SELECT cell_index, count
+        let mut statement = self.connection.prepare_cached(
+            "SELECT cell_index, SUM(MAX(count, 0))
              FROM daily_click_cells
-             WHERE local_date BETWEEN ?1 AND ?2",
+             WHERE local_date BETWEEN ?1 AND ?2
+             GROUP BY cell_index",
         )?;
-        for row in statement.query_map(
-            params![
-                range.start_local_day.to_string(),
-                range.end_local_day.to_string()
-            ],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
-        )? {
-            let (index, count) = row?;
-            if let Some(target) = cells.get_mut(index.max(0) as usize) {
-                *target = target.saturating_add(count.max(0) as u64);
+        let mut rows = statement.query(params![
+            range.start_local_day.to_string(),
+            range.end_local_day.to_string()
+        ])?;
+        let mut max_value = 0;
+        let mut filtered_total = 0;
+        while let Some(row) = rows.next()? {
+            if let Some(cell) = cells.get_mut(row.get::<_, usize>(0)?) {
+                *cell = row.get(1)?;
+                max_value = max_value.max(*cell);
+                filtered_total += *cell;
             }
         }
-        Ok(click_heatmap(
-            &[AggregatedBucket {
-                start_utc: Utc::now(),
-                local_date: range.start_local_day,
-                local_hour: 0,
-                granularity: Granularity::Day,
-                metrics: BucketMetrics {
-                    click_cells: cells,
-                    ..Default::default()
-                },
-            }],
-            HEATMAP_COLUMNS,
-            HEATMAP_ROWS,
-        ))
+        Ok(Heatmap {
+            columns: HEATMAP_COLUMNS,
+            rows: HEATMAP_ROWS,
+            cells,
+            max_value,
+            filtered_total,
+        })
     }
 
     fn key_totals(&self, range: &TimeRange) -> Result<Vec<(String, u64)>, StoreError> {
-        let mut statement = self.connection.prepare(
-            "SELECT key_id, count
+        let mut statement = self.connection.prepare_cached(
+            "SELECT key_id, SUM(MAX(count, 0))
              FROM daily_key_counts
-             WHERE local_date BETWEEN ?1 AND ?2",
+             WHERE local_date BETWEEN ?1 AND ?2
+             GROUP BY key_id",
         )?;
-        let mut totals = std::collections::BTreeMap::<String, u64>::new();
-        for row in statement.query_map(
+        let rows = statement.query_map(
             params![
                 range.start_local_day.to_string(),
                 range.end_local_day.to_string()
             ],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
-        )? {
-            let (key_id, count) = row?;
-            let total = totals.entry(key_id).or_default();
-            *total = total.saturating_add(count.max(0) as u64);
-        }
-        Ok(totals.into_iter().collect())
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     pub fn settings(&self) -> Result<AppSettings, StoreError> {
@@ -493,6 +456,10 @@ impl Store {
                 )?;
             }
             None => {
+                tx.execute(
+                    "DELETE FROM settings WHERE key IN ('studies','simulation')",
+                    [],
+                )?;
                 tx.execute("DELETE FROM bucket_keys", [])?;
                 tx.execute("DELETE FROM bucket_click_cells", [])?;
                 tx.execute("DELETE FROM bucket_metrics", [])?;
@@ -600,18 +567,9 @@ fn database_file_size(path: &Path) -> u64 {
     base.saturating_add(wal).saturating_add(shm)
 }
 
-fn previous_range(range: &TimeRange) -> TimeRange {
-    let length = (range.end_local_day - range.start_local_day).num_days() + 1;
-    let end = range
-        .start_local_day
-        .pred_opt()
-        .unwrap_or(range.start_local_day);
-    TimeRange {
-        start_local_day: end
-            .checked_sub_signed(chrono::Duration::days(length - 1))
-            .unwrap_or(end),
-        end_local_day: end,
-    }
+fn local_hour_start<Tz: TimeZone>(local: DateTime<Tz>) -> i64 {
+    // Keep the recorded offset, including half/quarter-hour zones and DST folds.
+    local.timestamp() - i64::from(local.minute() * 60 + local.second())
 }
 
 fn local_midnight_utc(date: NaiveDate) -> i64 {
@@ -802,7 +760,7 @@ mod tests {
     use super::*;
     use tactile_core::models::{AppSettings, LanguagePreference, ThemePreference};
 
-    fn sample_bucket(day: u32) -> AggregatedBucket {
+    pub(super) fn sample_bucket(day: u32) -> AggregatedBucket {
         AggregatedBucket {
             start_utc: Utc.with_ymd_and_hms(2026, 10, day, 8, 0, 0).unwrap(),
             local_date: NaiveDate::from_ymd_opt(2026, 10, day).unwrap(),
@@ -824,6 +782,118 @@ mod tests {
                 ..Default::default()
             },
         }
+    }
+
+    #[test]
+    fn hour_keys_respect_fractional_offsets_and_repeated_hours() {
+        let local = |offset_minutes, hour, minute| {
+            chrono::FixedOffset::east_opt(offset_minutes * 60)
+                .unwrap()
+                .with_ymd_and_hms(2026, 10, 20, hour, minute, 0)
+                .unwrap()
+        };
+        for offset in [330, 345, -210] {
+            let first = local(offset, 8, 0);
+            assert_eq!(local_hour_start(local(offset, 8, 59)), first.timestamp());
+            assert_eq!(
+                local_hour_start(local(offset, 9, 0)),
+                first.timestamp() + 3600
+            );
+        }
+        assert_ne!(
+            local_hour_start(local(-240, 1, 25)),
+            local_hour_start(local(-300, 1, 25))
+        );
+    }
+
+    #[test]
+    fn coverage_tracks_actual_dates_and_missing_hours_within_a_day() {
+        let mut store = Store::open_in_memory().unwrap();
+        let now = Utc.with_ymd_and_hms(2026, 10, 30, 12, 0, 0).unwrap();
+        let range = TimeRange {
+            start_local_day: sample_bucket(19).local_date,
+            end_local_day: sample_bucket(22).local_date,
+        };
+        let empty = store.coverage(&range, now).unwrap();
+        assert_eq!((empty.hourly_start, empty.hourly_end), (None, None));
+        assert!(!empty.hourly_partial);
+        let mut later = sample_bucket(20);
+        later.start_utc += chrono::Duration::hours(1);
+        later.local_hour += 1;
+        store
+            .write_buckets(&[
+                sample_bucket(20),
+                later,
+                sample_bucket(21),
+                sample_bucket(23),
+            ])
+            .unwrap();
+        let complete = store.coverage(&range, now).unwrap();
+        assert_eq!(complete.hourly_start, Some(sample_bucket(20).local_date));
+        assert_eq!(complete.hourly_end, Some(sample_bucket(21).local_date));
+        assert!(!complete.hourly_partial);
+
+        store
+            .purge_hour_buckets(sample_bucket(20).start_utc + chrono::Duration::minutes(1))
+            .unwrap();
+        let partial = store.coverage(&range, now).unwrap();
+        assert!(partial.hourly_partial);
+        assert_eq!(partial.hourly_start, complete.hourly_start);
+        assert_eq!(partial.hourly_end, complete.hourly_end);
+        store
+            .purge_hour_buckets(sample_bucket(22).start_utc)
+            .unwrap();
+        let expired = store.coverage(&range, now).unwrap();
+        assert!(expired.hourly_partial);
+        assert_eq!((expired.hourly_start, expired.hourly_end), (None, None));
+        assert_eq!(store.stats(&range).unwrap().totals.key_presses, 60);
+    }
+
+    #[test]
+    fn retention_boundary_day_may_have_been_partially_purged() {
+        let store = Store::open_in_memory().unwrap();
+        let now = Utc.with_ymd_and_hms(2026, 10, 30, 12, 0, 0).unwrap();
+        let boundary = (now - chrono::Duration::days(90))
+            .with_timezone(&Local)
+            .date_naive();
+        let mut range = TimeRange {
+            start_local_day: boundary,
+            end_local_day: now.with_timezone(&Local).date_naive(),
+        };
+        assert!(store.coverage(&range, now).unwrap().hourly_partial);
+        range.start_local_day = boundary.succ_opt().unwrap();
+        assert!(!store.coverage(&range, now).unwrap().hourly_partial);
+    }
+
+    #[test]
+    fn grouped_queries_match_aggregate_metrics_across_days() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut second = sample_bucket(21);
+        second.metrics.keys.push(("a".into(), 1));
+        second.metrics.click_cells[0] = 3;
+        second.metrics.other_clicks = 2;
+        let current = [sample_bucket(20), second];
+        let previous = [sample_bucket(18), sample_bucket(19)];
+        store.write_buckets(&previous).unwrap();
+        store.write_buckets(&current).unwrap();
+        let range = TimeRange {
+            start_local_day: current[0].local_date,
+            end_local_day: current[1].local_date,
+        };
+        let stats = store.stats(&range).unwrap();
+        let expected = tactile_core::stats::summarize_buckets(&current, &range, &previous);
+        assert_eq!(stats.totals, expected.totals);
+        assert_eq!(stats.comparison, expected.comparison);
+        assert_eq!(stats.series, expected.series);
+        assert_eq!(stats.keys, expected.keys);
+        assert_eq!(stats.hourly, expected.hourly);
+        assert_eq!(stats.hourly[8].events, 50);
+        assert_eq!(stats.hourly[23].hour, 23);
+        assert_eq!(stats.comparison.click_ratio, Some(0.25));
+        assert_eq!(
+            store.click_heatmap(&range).unwrap(),
+            tactile_core::stats::click_heatmap(&current, HEATMAP_COLUMNS, HEATMAP_ROWS)
+        );
     }
 
     #[test]
@@ -896,6 +966,11 @@ mod tests {
     fn settings_round_trip() {
         let store = Store::open_in_memory().unwrap();
         let settings = AppSettings {
+            breaks: tactile_core::models::BreakSettings {
+                enabled: true,
+                minutes: 60,
+                idle_minutes: 10,
+            },
             launch_at_login: false,
             check_updates: false,
             theme: ThemePreference::Dark,
@@ -939,6 +1014,7 @@ mod tests {
         let settings: AppSettings = serde_json::from_str(&json).unwrap();
         assert!(settings.check_updates);
         assert!(settings.onboarding_complete);
+        assert_eq!(settings.breaks, Default::default());
         assert_eq!(
             connection
                 .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))

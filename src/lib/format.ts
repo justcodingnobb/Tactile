@@ -1,4 +1,4 @@
-import type { AppSettings, LanguagePreference } from "../types";
+import type { AppSettings, Coverage, LanguagePreference } from "../types";
 
 export type Language = "zh" | "en";
 
@@ -86,8 +86,21 @@ export function formatDateRange(
   )}`;
 }
 
-export function todayIso(): string {
-  const date = new Date();
+export function hourlyCoverage(coverage: Coverage | null, language: Language) {
+  const zh = language === "zh";
+  if (!coverage?.hourly_start || !coverage.hourly_end) {
+    return { available: false, note: zh ? "所选日期没有保留小时明细" : "No hourly data retained for these dates" };
+  }
+  const dates = formatDateRange(coverage.hourly_start, coverage.hourly_end, language);
+  return {
+    available: true,
+    note: coverage.hourly_partial
+      ? (zh ? "小时明细不完整 · " : "Partial hourly data · ") + dates
+      : null,
+  };
+}
+
+export function todayIso(date = new Date()): string {
   const year = date.getFullYear();
   const month = `${date.getMonth() + 1}`.padStart(2, "0");
   const day = `${date.getDate()}`.padStart(2, "0");
@@ -98,12 +111,12 @@ export function weekStartIso(): string {
   const date = new Date();
   const offset = (date.getDay() + 6) % 7;
   date.setDate(date.getDate() - offset);
-  return date.toISOString().slice(0, 10);
+  return todayIso(date);
 }
 
 export function defaultSettings(): AppSettings {
   return {
-    launch_at_login: true,
+    launch_at_login: false,
     check_updates: true,
     theme: "system",
     language: "system",

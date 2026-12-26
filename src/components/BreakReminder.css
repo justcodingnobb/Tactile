@@ -1,0 +1,34 @@
+.break-reminder {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  height: 100vh;
+  padding: 22px 24px;
+  background: radial-gradient(circle at 100% 0, #d8ff3e20, transparent 55%), var(--paper-soft);
+}
+
+.break-reminder h1,
+.break-reminder > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.break-reminder h1 {
+  margin: 0;
+  font: 600 var(--fs-xl)/1.25 var(--font-display);
+}
+
+.break-reminder svg {
+  color: var(--orange);
+}
+
+.break-reminder p {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--ink-soft);
+}
+
+.break-reminder > div {
+  justify-content: flex-end;
+}

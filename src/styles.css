@@ -2231,7 +2231,7 @@ button:disabled {
   }
   .sidebar nav {
     display: grid;
-    grid-template-columns: repeat(5, 1fr);
+    grid-template-columns: repeat(6, 1fr);
     gap: 3px;
   }
   .sidebar nav button {

@@ -13,12 +13,13 @@ import { MousePage } from "./pages/MousePage";
 import { KeyboardPage } from "./pages/KeyboardPage";
 import { TrendsPage, type TrendMetric } from "./pages/TrendsPage";
 import { SettingsPage } from "./pages/SettingsPage";
+import { StudiesPage } from "./pages/StudiesPage";
 import { resolveLanguage, todayIso } from "./lib/format";
 import { dictionary } from "./i18n";
 import { previewSection } from "./lib/ipc";
 import type { AppSection, RangePreset, ShareCardConfig, StatsRequest } from "./types";
 
-const SECTIONS: AppSection[] = ["overview", "mouse", "keyboard", "trends", "settings"];
+const SECTIONS: AppSection[] = ["overview", "mouse", "keyboard", "trends", "studies", "settings"];
 const initialSection: AppSection = SECTIONS.includes(previewSection as AppSection)
   ? (previewSection as AppSection)
   : "overview";
@@ -60,6 +61,9 @@ function App() {
     !demo &&
     stats.totals.key_presses === 0 &&
     stats.totals.clicks === 0 &&
+    stats.totals.active_seconds === 0 &&
+    stats.totals.wheel_up === 0 &&
+    stats.totals.wheel_down === 0 &&
     stats.totals.distance_px === 0;
 
   const choosePeriod = useCallback((next: RangePreset) => {
@@ -113,6 +117,10 @@ function App() {
             onCustomEnd={setCustomEnd}
           />
         );
+      case "studies":
+        return ready && (
+          <StudiesPage key={demo ? "demo" : "real"} stats={stats} language={language} demo={demo} />
+        );
       case "settings":
         return (
           <SettingsPage
@@ -137,7 +145,7 @@ function App() {
               void control.clear().then((cleared) => {
                 if (cleared) {
                   setClearConfirm(false);
-                  void dashboard.refresh();
+                  void dashboard.afterClear();
                 }
               })
             }
