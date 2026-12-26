@@ -75,7 +75,7 @@ fn supervise(app: AppHandle) {
 
 struct Worker {
     last_break_check: Instant,
-    showing_break: bool,
+    showing_break: Option<bool>,
     source: PlatformCapture,
     permitted: Option<bool>,
     failures: u32,
@@ -93,7 +93,8 @@ impl Worker {
         let now = Instant::now();
         Self {
             last_break_check: now,
-            showing_break: false,
+            // Reconcile even the first hidden state after a worker restart.
+            showing_break: None,
             source: PlatformCapture::with_gate(gate),
             permitted: None,
             failures: 0,
@@ -164,7 +165,7 @@ impl Worker {
         }
         {
             let mut capture = lock(&state.capture);
-            capture.breaks.reset();
+            capture.reset_input();
             capture.normalizer.set_secure_input(secure);
         }
         state.set_secure_input(secure);
@@ -280,8 +281,8 @@ impl Worker {
                 && !capture.normalizer.is_secure_input();
             capture.breaks.check(Utc::now().timestamp_millis(), active)
         };
-        if visible != self.showing_break {
-            self.showing_break = visible;
+        if Some(visible) != self.showing_break {
+            self.showing_break = Some(visible);
             crate::breaks::sync_prompt(state.app.clone());
         }
     }
