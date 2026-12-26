@@ -2,8 +2,8 @@ use crate::aggregation::{
     local_day, month_start, previous_range, today_local, week_start, year_start,
 };
 use crate::models::{
-    AggregatedBucket, ButtonCount, Comparison, Granularity, Heatmap, HourlyPoint, KeyCount,
-    PointerButton, RangePreset, SeriesPoint, StatsSnapshot, TimeRange, Totals,
+    AggregatedBucket, BucketMetrics, ButtonCount, Comparison, Granularity, Heatmap, HourlyPoint,
+    KeyCount, PointerButton, RangePreset, SeriesPoint, StatsSnapshot, TimeRange, Totals,
 };
 use chrono::{Datelike, NaiveDate};
 use std::collections::BTreeMap;
@@ -27,79 +27,64 @@ pub fn summarize_buckets(
     range: &TimeRange,
     comparison_buckets: &[AggregatedBucket],
 ) -> StatsSnapshot {
+    summarize_with_previous(buckets, range, &summarize_totals(comparison_buckets))
+}
+
+pub fn summarize_with_previous(
+    buckets: &[AggregatedBucket],
+    range: &TimeRange,
+    comparison_totals: &Totals,
+) -> StatsSnapshot {
     let mut totals = Totals::default();
     let mut daily: BTreeMap<NaiveDate, SeriesPoint> = BTreeMap::new();
-    let mut hourly = vec![HourlyPoint::default(); 24];
-    let mut keys: BTreeMap<String, (String, u64)> = BTreeMap::new();
-    let mut buttons = BTreeMap::new();
+    let mut hourly: Vec<_> = (0..24)
+        .map(|hour| HourlyPoint {
+            hour,
+            ..Default::default()
+        })
+        .collect();
+    let mut keys = BTreeMap::<&str, u64>::new();
 
     for bucket in buckets {
-        totals.distance_px += bucket.metrics.distance_px;
-        totals.key_presses += bucket.metrics.key_presses;
-        totals.shortcut_presses += bucket.metrics.shortcut_presses;
-        totals.left_clicks += bucket.metrics.left_clicks;
-        totals.right_clicks += bucket.metrics.right_clicks;
-        totals.middle_clicks += bucket.metrics.middle_clicks;
-        totals.side1_clicks += bucket.metrics.side1_clicks;
-        totals.side2_clicks += bucket.metrics.side2_clicks;
-        totals.other_clicks += bucket.metrics.other_clicks;
-        totals.active_seconds += bucket.metrics.active_seconds;
-        totals.wheel_up += bucket.metrics.wheel_up;
-        totals.wheel_down += bucket.metrics.wheel_down;
-
+        let metrics = &bucket.metrics;
+        let clicks = add_metrics(&mut totals, metrics);
         let point = daily.entry(bucket.local_date).or_insert(SeriesPoint {
             date: bucket.local_date,
             ..Default::default()
         });
-        point.distance_px += bucket.metrics.distance_px;
-        point.key_presses += bucket.metrics.key_presses;
-        point.clicks += bucket.metrics.left_clicks
-            + bucket.metrics.right_clicks
-            + bucket.metrics.middle_clicks
-            + bucket.metrics.side1_clicks
-            + bucket.metrics.side2_clicks
-            + bucket.metrics.other_clicks;
-        point.active_seconds += bucket.metrics.active_seconds;
+        point.distance_px += metrics.distance_px;
+        point.key_presses += metrics.key_presses;
+        point.clicks += clicks;
+        point.active_seconds += metrics.active_seconds;
 
-        if bucket.granularity != Granularity::Day {
-            let hour = &mut hourly[bucket.local_hour as usize % 24];
-            hour.hour = bucket.local_hour;
-            hour.events += bucket.metrics.key_presses
-                + bucket.metrics.left_clicks
-                + bucket.metrics.right_clicks
-                + bucket.metrics.middle_clicks
-                + bucket.metrics.side1_clicks
-                + bucket.metrics.side2_clicks
-                + bucket.metrics.other_clicks;
-            hour.active_seconds += bucket.metrics.active_seconds;
+        if bucket.granularity != Granularity::Day
+            && let Some(hour) = hourly.get_mut(bucket.local_hour as usize)
+        {
+            hour.events += metrics.key_presses + clicks;
+            hour.active_seconds += metrics.active_seconds;
         }
 
-        for (id, count) in &bucket.metrics.keys {
-            let entry = keys.entry(id.clone()).or_insert_with(|| (id.clone(), 0));
-            entry.1 += count;
+        for (id, count) in &metrics.keys {
+            *keys.entry(id).or_default() += count;
         }
-        buttons.insert(PointerButton::Left, totals.left_clicks);
-        buttons.insert(PointerButton::Right, totals.right_clicks);
-        buttons.insert(PointerButton::Middle, totals.middle_clicks);
-        buttons.insert(PointerButton::Side1, totals.side1_clicks);
-        buttons.insert(PointerButton::Side2, totals.side2_clicks);
-        buttons.insert(PointerButton::OtherSide, totals.other_clicks);
     }
-
-    totals.clicks = totals.left_clicks
-        + totals.right_clicks
-        + totals.middle_clicks
-        + totals.side1_clicks
-        + totals.side2_clicks
-        + totals.other_clicks;
-    totals.distance_km = totals.distance_px / 1_000_000.0;
-    totals.shortcut_ratio = if totals.key_presses == 0 {
-        0.0
+    finalize_totals(&mut totals);
+    let buttons = if buckets.is_empty() {
+        Vec::new()
     } else {
-        totals.shortcut_presses as f64 / totals.key_presses as f64
+        [
+            (PointerButton::Left, totals.left_clicks),
+            (PointerButton::Right, totals.right_clicks),
+            (PointerButton::Middle, totals.middle_clicks),
+            (PointerButton::Side1, totals.side1_clicks),
+            (PointerButton::Side2, totals.side2_clicks),
+            (PointerButton::OtherSide, totals.other_clicks),
+        ]
+        .into_iter()
+        .map(|(button, count)| ButtonCount { button, count })
+        .collect()
     };
 
-    let comparison_totals = summarize_totals(comparison_buckets);
     let comparison = Comparison {
         distance_ratio: ratio(totals.distance_px, comparison_totals.distance_px),
         key_ratio: ratio(
@@ -113,19 +98,6 @@ pub fn summarize_buckets(
         ),
     };
 
-    let mut key_counts: Vec<KeyCount> = keys
-        .into_iter()
-        .map(|(id, (stored_label, count))| {
-            let label = crate::keys::canonical_label(&id, &stored_label);
-            KeyCount {
-                key_id: id,
-                label,
-                count,
-            }
-        })
-        .collect();
-    key_counts.sort_by(|a, b| b.count.cmp(&a.count).then(a.label.cmp(&b.label)));
-
     StatsSnapshot {
         range: Some(range.clone()),
         comparison_range: Some(previous_range(range)),
@@ -133,44 +105,64 @@ pub fn summarize_buckets(
         comparison,
         series: daily.into_values().collect(),
         hourly,
-        keys: key_counts,
-        buttons: buttons
-            .into_iter()
-            .map(|(button, count)| ButtonCount { button, count })
-            .collect(),
+        keys: rank_keys(keys.into_iter().map(|(id, count)| (id.to_owned(), count))),
+        buttons,
         data_coverage: None,
     }
+}
+
+pub fn rank_keys(keys: impl IntoIterator<Item = (String, u64)>) -> Vec<KeyCount> {
+    let mut counts: Vec<_> = keys
+        .into_iter()
+        .map(|(id, count)| KeyCount {
+            label: crate::keys::canonical_label(&id, &id),
+            key_id: id,
+            count,
+        })
+        .collect();
+    counts.sort_by(|a, b| b.count.cmp(&a.count).then(a.label.cmp(&b.label)));
+    counts
 }
 
 pub fn summarize_totals(buckets: &[AggregatedBucket]) -> Totals {
     let mut totals = Totals::default();
     for bucket in buckets {
-        totals.distance_px += bucket.metrics.distance_px;
-        totals.key_presses += bucket.metrics.key_presses;
-        totals.shortcut_presses += bucket.metrics.shortcut_presses;
-        totals.left_clicks += bucket.metrics.left_clicks;
-        totals.right_clicks += bucket.metrics.right_clicks;
-        totals.middle_clicks += bucket.metrics.middle_clicks;
-        totals.side1_clicks += bucket.metrics.side1_clicks;
-        totals.side2_clicks += bucket.metrics.side2_clicks;
-        totals.other_clicks += bucket.metrics.other_clicks;
-        totals.active_seconds += bucket.metrics.active_seconds;
-        totals.wheel_up += bucket.metrics.wheel_up;
-        totals.wheel_down += bucket.metrics.wheel_down;
+        add_metrics(&mut totals, &bucket.metrics);
     }
-    totals.clicks = totals.left_clicks
-        + totals.right_clicks
-        + totals.middle_clicks
-        + totals.side1_clicks
-        + totals.side2_clicks
-        + totals.other_clicks;
+    finalize_totals(&mut totals);
+    totals
+}
+
+fn add_metrics(totals: &mut Totals, metrics: &BucketMetrics) -> u64 {
+    totals.distance_px += metrics.distance_px;
+    totals.key_presses += metrics.key_presses;
+    totals.shortcut_presses += metrics.shortcut_presses;
+    totals.left_clicks += metrics.left_clicks;
+    totals.right_clicks += metrics.right_clicks;
+    totals.middle_clicks += metrics.middle_clicks;
+    totals.side1_clicks += metrics.side1_clicks;
+    totals.side2_clicks += metrics.side2_clicks;
+    totals.other_clicks += metrics.other_clicks;
+    totals.active_seconds += metrics.active_seconds;
+    totals.wheel_up += metrics.wheel_up;
+    totals.wheel_down += metrics.wheel_down;
+    let clicks = metrics.left_clicks
+        + metrics.right_clicks
+        + metrics.middle_clicks
+        + metrics.side1_clicks
+        + metrics.side2_clicks
+        + metrics.other_clicks;
+    totals.clicks += clicks;
+    clicks
+}
+
+fn finalize_totals(totals: &mut Totals) {
     totals.distance_km = totals.distance_px / 1_000_000.0;
     totals.shortcut_ratio = if totals.key_presses == 0 {
         0.0
     } else {
         totals.shortcut_presses as f64 / totals.key_presses as f64
     };
-    totals
 }
 
 pub fn click_heatmap(buckets: &[AggregatedBucket], columns: usize, rows: usize) -> Heatmap {
