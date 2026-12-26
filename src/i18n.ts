@@ -115,7 +115,7 @@ const zh = {
     clicks: "点击",
     active: "活跃时长",
     daily: "每日趋势",
-    hour: "小时分布",
+    hour: "击键与点击的小时分布",
     compare: "对比较弱",
   },
   settings: {
@@ -304,7 +304,7 @@ const en: typeof zh = {
     clicks: "Clicks",
     active: "Active time",
     daily: "Daily trend",
-    hour: "Hourly distribution",
+    hour: "Keystrokes and clicks by hour",
     compare: "Comparison",
   },
   settings: {

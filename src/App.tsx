@@ -60,6 +60,9 @@ function App() {
     !demo &&
     stats.totals.key_presses === 0 &&
     stats.totals.clicks === 0 &&
+    stats.totals.active_seconds === 0 &&
+    stats.totals.wheel_up === 0 &&
+    stats.totals.wheel_down === 0 &&
     stats.totals.distance_px === 0;
 
   const choosePeriod = useCallback((next: RangePreset) => {

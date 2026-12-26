@@ -82,6 +82,9 @@ export interface ButtonCount {
 }
 
 export interface Coverage {
+  hourly_start: string | null;
+  hourly_end: string | null;
+  hourly_partial: boolean;
   minute_retention_hours: number;
   hour_retention_days: number;
   database_bytes: number;

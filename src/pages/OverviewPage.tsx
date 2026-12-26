@@ -7,6 +7,7 @@ import {
   formatDateRange,
   formatDistance,
   formatDuration,
+  hourlyCoverage,
   type Language,
 } from "../lib/format";
 import type { Heatmap, StatsSnapshot } from "../types";
@@ -30,6 +31,7 @@ export function OverviewPage({
 }) {
   const topKey = stats.keys[0];
   const range = stats.range;
+  const hours = hourlyCoverage(stats.data_coverage, language);
   return (
     <div className="page overview-page">
       <SectionHeading
@@ -99,7 +101,7 @@ export function OverviewPage({
              
               label={t.overview.active}
               value={formatDuration(stats.totals.active_seconds, language)}
-              unit={t.units.sessions}
+              unit={t.overview.activitySub}
               delta={stats.comparison.active_ratio}
               language={language}
             />
@@ -122,7 +124,8 @@ export function OverviewPage({
                 </div>
                 <span className="mono-label">00 — 23 H</span>
               </div>
-              <ActivityBand data={stats.hourly} language={language} />
+              {hours.note && <p className="fine-print">{hours.note}</p>}
+              {hours.available && <ActivityBand data={stats.hourly} language={language} />}
             </article>
             <article className="paper-card key-list-card">
               <div className="card-heading">
