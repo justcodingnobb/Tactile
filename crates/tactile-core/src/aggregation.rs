@@ -173,6 +173,13 @@ impl AggregationState {
         std::mem::take(&mut self.pending)
     }
 
+    pub fn has_unflushed_before(&self, date: NaiveDate) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|bucket| bucket.local_date < date)
+            || self.pending.iter().any(|bucket| bucket.local_date < date)
+    }
+
     pub fn drain(&mut self) -> Vec<AggregatedBucket> {
         self.flush_current();
         std::mem::take(&mut self.pending)
@@ -438,6 +445,21 @@ mod tests {
         let bucket = state.drain().pop().unwrap();
         assert_eq!(bucket.metrics.left_clicks, 1);
         assert_eq!(bucket.metrics.click_cells.iter().sum::<u64>(), 1);
+    }
+
+    #[test]
+    fn detects_unflushed_days_in_both_current_and_queued_buckets() {
+        let mut state = AggregationState::new(100.0, 100.0, 1.0);
+        let at = utc(8, 0, 0);
+        let date = at.with_timezone(&Local).date_naive();
+        let tomorrow = date.succ_opt().unwrap();
+        state.ingest(InputEvent::Wheel { delta_y: 1.0 }, at);
+        assert!(!state.has_unflushed_before(date));
+        assert!(state.has_unflushed_before(tomorrow));
+        state.flush_current();
+        assert!(state.has_unflushed_before(tomorrow));
+        state.drain();
+        assert!(!state.has_unflushed_before(tomorrow));
     }
 
     #[test]

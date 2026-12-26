@@ -191,6 +191,7 @@ impl Store {
                 ])?;
             }
         }
+        studies::record_trial(&tx, buckets)?;
         tx.commit()?;
         Ok(())
     }
@@ -455,7 +456,10 @@ impl Store {
                 )?;
             }
             None => {
-                tx.execute("DELETE FROM settings WHERE key = 'studies'", [])?;
+                tx.execute(
+                    "DELETE FROM settings WHERE key IN ('studies','simulation')",
+                    [],
+                )?;
                 tx.execute("DELETE FROM bucket_keys", [])?;
                 tx.execute("DELETE FROM bucket_click_cells", [])?;
                 tx.execute("DELETE FROM bucket_metrics", [])?;

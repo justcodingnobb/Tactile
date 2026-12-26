@@ -206,12 +206,12 @@ impl Worker {
         if events.is_empty() {
             return;
         }
-        let now = Utc::now();
-        let date = now.with_timezone(&Local).date_naive();
         let mut hook_error = None;
         {
             let mut guard = lock(&state.capture);
             let capture = &mut *guard;
+            let now = Utc::now();
+            let date = now.with_timezone(&Local).date_naive();
             let mut active = false;
             for raw in events.into_current() {
                 if let RawInputEvent::HookError { message } = raw {

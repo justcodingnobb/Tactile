@@ -2,10 +2,10 @@
 //! No input stream, arbitrary notes, device identity or per-app data.
 use super::{Store, StoreError};
 use chrono::{DateTime, Duration, FixedOffset, NaiveDate};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use tactile_core::models::{KeyCount, TimeRange};
+use tactile_core::models::{AggregatedBucket, KeyCount};
 use tactile_core::stats::rank_keys;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -65,7 +65,6 @@ struct Trial {
     layout: Layout,
     started_at: Timestamp,
     ended_at: Option<Timestamp>,
-    // Running: counts already recorded today at start. Stopped: final deltas.
     counts: BTreeMap<String, u64>,
 }
 
@@ -79,7 +78,6 @@ struct Plan {
 
 #[derive(Default, Serialize, Deserialize)]
 struct Plans {
-    trial: Option<Trial>,
     experiments: Vec<Plan>,
     last_id: u64,
 }
@@ -108,7 +106,7 @@ struct Experiment {
     complete: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 struct Sample {
     start: NaiveDate,
     end: NaiveDate,
@@ -119,6 +117,49 @@ struct Sample {
     arrows: u64,
     distance_px: f64,
     active_seconds: u64,
+}
+
+fn load_trial(db: &Connection) -> Result<Option<Trial>, StoreError> {
+    let value: Option<String> = db
+        .prepare_cached("SELECT value FROM settings WHERE key='simulation'")?
+        .query_row([], |row| row.get(0))
+        .optional()?;
+    value
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|_| StoreError::SettingsSerialization)
+}
+
+fn save_trial(db: &Connection, trial: &Trial) -> Result<(), StoreError> {
+    let value = serde_json::to_string(trial).map_err(|_| StoreError::SettingsSerialization)?;
+    db.prepare_cached(
+        "INSERT INTO settings(key,value) VALUES ('simulation', ?1)
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+    )?
+    .execute([value])?;
+    Ok(())
+}
+
+/// Keep one aggregate per key, in the same transaction as the dashboard.
+/// Local date changes, restarts and retried writes cannot lose or duplicate counts.
+pub(super) fn record_trial(
+    tx: &Transaction<'_>,
+    buckets: &[AggregatedBucket],
+) -> Result<(), StoreError> {
+    if buckets.iter().all(|b| b.metrics.keys.is_empty()) {
+        return Ok(());
+    }
+    let mut trial = match load_trial(tx) {
+        Ok(Some(trial)) if trial.ended_at.is_none() => trial,
+        // An unreadable optional record must not prevent normal stats writes.
+        Ok(_) | Err(StoreError::SettingsSerialization) => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    for (key, count) in buckets.iter().flat_map(|b| &b.metrics.keys) {
+        *trial.counts.entry(key.clone()).or_default() += count;
+    }
+    save_trial(tx, &trial)
 }
 
 impl Store {
@@ -138,32 +179,26 @@ impl Store {
             .transpose()
             .map_err(|_| StoreError::SettingsSerialization)?
             .unwrap_or_default();
-        let write = !matches!(action, Action::Read);
+        let mut trial = load_trial(&self.connection)?;
         match action {
             Action::Read => {}
-            Action::Start { layout } if plans.trial.is_none() => {
-                let counts = self.key_totals(&TimeRange {
-                    start_local_day: today,
-                    end_local_day: today,
-                })?;
-                plans.trial = Some(Trial {
+            Action::Start { layout } if trial.is_none() => {
+                trial = Some(Trial {
                     layout,
                     started_at: now,
                     ended_at: None,
-                    counts: counts.into_iter().collect(),
+                    counts: BTreeMap::new(),
                 });
             }
             Action::Stop => {
-                let trial = plans
-                    .trial
+                let running = trial
                     .as_mut()
                     .filter(|t| t.ended_at.is_none())
                     .ok_or(StoreError::InvalidStudy)?;
-                trial.counts = self.trial_counts(trial, today)?;
-                trial.ended_at = Some(now);
+                running.ended_at = Some(now);
             }
-            Action::Discard if plans.trial.as_ref().is_some_and(|t| t.ended_at.is_some()) => {
-                plans.trial = None;
+            Action::Discard if trial.as_ref().is_some_and(|t| t.ended_at.is_some()) => {
+                trial = None;
             }
             Action::Create { goal, start, days }
                 if matches!(days, 7 | 14 | 28)
@@ -190,101 +225,133 @@ impl Store {
             }
             _ => return Err(StoreError::InvalidStudy),
         }
-        let simulation = plans
-            .trial
-            .as_ref()
-            .map(|trial| -> Result<_, StoreError> {
-                Ok(Simulation {
-                    layout: trial.layout,
-                    started_at: trial.started_at,
-                    ended_at: trial.ended_at,
-                    keys: rank_keys(self.trial_counts(trial, today)?),
-                })
-            })
-            .transpose()?;
-        let experiments = plans
+        let windows: Vec<_> = plans
             .experiments
             .iter()
             .map(|plan| {
                 let elapsed = ((today - plan.start).num_days() + 1).clamp(1, i64::from(plan.days));
+                let start = plan.start - Duration::days(elapsed);
                 let end = plan.start + Duration::days(elapsed - 1);
-                Ok(Experiment {
-                    id: plan.id,
-                    goal: plan.goal,
-                    days: plan.days,
-                    before: self.sample(
-                        plan.start - Duration::days(elapsed),
-                        plan.start - Duration::days(1),
-                    )?,
-                    after: self.sample(plan.start, end)?,
-                    complete: today > end,
-                })
+                (plan, start, end)
             })
-            .collect::<Result<_, StoreError>>()?;
-        if write {
-            let value =
-                serde_json::to_string(&plans).map_err(|_| StoreError::SettingsSerialization)?;
-            self.connection.execute(
-                "INSERT INTO settings(key,value) VALUES ('studies', ?1)
-                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                [value],
-            )?;
+            .collect();
+        let bounds = windows
+            .iter()
+            .map(|&(_, start, end)| (start, end))
+            .reduce(|(a, b), (start, end)| (a.min(start), b.max(end)));
+        let daily = match bounds {
+            Some((start, end)) => self.daily_samples(start, end)?,
+            None => BTreeMap::new(),
+        };
+        let experiments = windows
+            .into_iter()
+            .map(|(plan, start, end)| Experiment {
+                id: plan.id,
+                goal: plan.goal,
+                days: plan.days,
+                before: sample(&daily, start, plan.start - Duration::days(1)),
+                after: sample(&daily, plan.start, end),
+                complete: today > end,
+            })
+            .collect();
+        match action {
+            Action::Read => {}
+            Action::Start { .. } | Action::Stop => {
+                save_trial(
+                    &self.connection,
+                    trial.as_ref().ok_or(StoreError::InvalidStudy)?,
+                )?;
+            }
+            Action::Discard => {
+                self.connection
+                    .execute("DELETE FROM settings WHERE key='simulation'", [])?;
+            }
+            Action::Create { .. } | Action::Delete { .. } => {
+                let value =
+                    serde_json::to_string(&plans).map_err(|_| StoreError::SettingsSerialization)?;
+                self.connection.execute(
+                    "INSERT INTO settings(key,value) VALUES ('studies', ?1)
+                     ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    [value],
+                )?;
+            }
         }
+        let simulation = trial.map(|trial| Simulation {
+            layout: trial.layout,
+            started_at: trial.started_at,
+            ended_at: trial.ended_at,
+            keys: rank_keys(trial.counts),
+        });
         Ok(Studies {
             simulation,
             experiments,
         })
     }
 
-    fn trial_counts(
+    fn daily_samples(
         &self,
-        trial: &Trial,
-        today: NaiveDate,
-    ) -> Result<BTreeMap<String, u64>, StoreError> {
-        if trial.ended_at.is_some() {
-            return Ok(trial.counts.clone());
-        }
-        let range = TimeRange {
-            start_local_day: trial.started_at.date_naive(),
-            end_local_day: today,
-        };
-        Ok(self
-            .key_totals(&range)?
-            .into_iter()
-            .filter_map(|(id, count)| {
-                let count =
-                    count.saturating_sub(trial.counts.get(&id).copied().unwrap_or_default());
-                (count > 0).then_some((id, count))
-            })
-            .collect())
-    }
-
-    fn sample(&self, start: NaiveDate, end: NaiveDate) -> Result<Sample, StoreError> {
+        start: NaiveDate,
+        end: NaiveDate,
+    ) -> Result<BTreeMap<NaiveDate, Sample>, StoreError> {
+        // Stacking rows keeps arrow counts independent of the number of day buckets.
         let mut stmt = self.connection.prepare_cached(
-            "SELECT COUNT(DISTINCT local_date), COALESCE(SUM(key_presses),0),
-                COALESCE(SUM(left_clicks+right_clicks+middle_clicks+side1_clicks+side2_clicks+other_clicks),0),
-                COALESCE(SUM(shortcut_presses),0), COALESCE(SUM(distance_px),0),
-                COALESCE(SUM(active_seconds),0),
-                (SELECT COALESCE(SUM(count),0) FROM daily_key_counts WHERE local_date BETWEEN ?1 AND ?2
-                 AND key_id IN ('arrow_left','arrow_right','arrow_up','arrow_down'))
-             FROM bucket_metrics WHERE granularity='day' AND local_date BETWEEN ?1 AND ?2",
+            "WITH events AS (
+                SELECT local_date, 1 AS recorded, key_presses,
+                    left_clicks+right_clicks+middle_clicks+side1_clicks+side2_clicks+other_clicks AS clicks,
+                    shortcut_presses, distance_px, active_seconds, 0 AS arrows
+                FROM bucket_metrics WHERE granularity='day' AND local_date BETWEEN ?1 AND ?2
+                UNION ALL
+                SELECT local_date, 0, 0, 0, 0, 0, 0, count FROM daily_key_counts
+                WHERE local_date BETWEEN ?1 AND ?2
+                  AND key_id IN ('arrow_left','arrow_right','arrow_up','arrow_down')
+             )
+             SELECT local_date, MAX(recorded), SUM(key_presses), SUM(clicks), SUM(shortcut_presses),
+                    SUM(distance_px), SUM(active_seconds), SUM(arrows)
+             FROM events GROUP BY local_date",
         )?;
-        Ok(
-            stmt.query_row(params![start.to_string(), end.to_string()], |row| {
-                Ok(Sample {
-                    start,
-                    end,
-                    recorded_days: row.get(0)?,
-                    key_presses: row.get(1)?,
-                    clicks: row.get(2)?,
-                    shortcut_presses: row.get(3)?,
-                    distance_px: row.get(4)?,
-                    active_seconds: row.get(5)?,
-                    arrows: row.get(6)?,
-                })
-            })?,
-        )
+        let rows = stmt.query_map(params![start.to_string(), end.to_string()], |row| {
+            let date = row.get::<_, String>(0)?.parse().map_err(|err| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    0,
+                    rusqlite::types::Type::Text,
+                    Box::new(err),
+                )
+            })?;
+            Ok((
+                date,
+                Sample {
+                    start: date,
+                    end: date,
+                    recorded_days: row.get(1)?,
+                    key_presses: row.get(2)?,
+                    clicks: row.get(3)?,
+                    shortcut_presses: row.get(4)?,
+                    distance_px: row.get(5)?,
+                    active_seconds: row.get(6)?,
+                    arrows: row.get(7)?,
+                },
+            ))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
+}
+
+fn sample(daily: &BTreeMap<NaiveDate, Sample>, start: NaiveDate, end: NaiveDate) -> Sample {
+    let mut result = Sample {
+        start,
+        end,
+        ..Default::default()
+    };
+    for (_, day) in daily.range(start..=end) {
+        result.recorded_days += day.recorded_days;
+        result.key_presses += day.key_presses;
+        result.clicks += day.clicks;
+        result.shortcut_presses += day.shortcut_presses;
+        result.distance_px += day.distance_px;
+        result.active_seconds += day.active_seconds;
+        result.arrows += day.arrows;
+    }
+    result
 }
 
 #[cfg(test)]
@@ -297,7 +364,7 @@ mod tests {
     }
 
     #[test]
-    fn trial_subtracts_earlier_keys_crosses_midnight_and_freezes() {
+    fn trial_excludes_earlier_keys_crosses_midnight_and_freezes() {
         let mut store = Store::open_in_memory().unwrap();
         store.write_buckets(&[sample_bucket(20)]).unwrap();
         let start = || Action::Start {
@@ -333,6 +400,33 @@ mod tests {
                 .is_none()
         );
         assert!(store.studies(Action::Stop, at(22)).is_err());
+    }
+
+    #[test]
+    fn simulation_survives_local_date_rollback_and_transaction_retry() {
+        let mut store = Store::open_in_memory().unwrap();
+        let started = "2026-10-21T00:05:00+08:00".parse().unwrap();
+        let ended = "2026-10-20T18:10:00+01:00".parse().unwrap();
+        store
+            .studies(
+                Action::Start {
+                    layout: Layout::L60,
+                },
+                started,
+            )
+            .unwrap();
+        let buckets = [sample_bucket(21), sample_bucket(20)];
+        let transaction = store.connection.transaction().unwrap();
+        record_trial(&transaction, &buckets).unwrap();
+        transaction.rollback().unwrap();
+        store.write_buckets(&buckets).unwrap();
+        let result = store
+            .studies(Action::Stop, ended)
+            .unwrap()
+            .simulation
+            .unwrap();
+        assert_eq!(result.keys[0].count, 14);
+        assert_eq!(result.ended_at, Some(ended));
     }
 
     fn create(day: u32, days: u8) -> Action {
@@ -380,13 +474,54 @@ mod tests {
                 .experiments
                 .is_empty()
         );
+        let daily = store
+            .daily_samples(at(20).date_naive(), at(21).date_naive())
+            .unwrap();
         assert_eq!(
-            store
-                .sample(at(20).date_naive(), at(21).date_naive())
-                .unwrap()
-                .key_presses,
+            sample(&daily, at(20).date_naive(), at(21).date_naive()).key_presses,
             40
         );
+    }
+
+    #[test]
+    fn overlapping_samples_share_days_without_multiplying_arrows() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut mouse_only = sample_bucket(18);
+        mouse_only.metrics.keys.clear();
+        mouse_only.metrics.key_presses = 0;
+        mouse_only.metrics.shortcut_presses = 0;
+        let mut shared = sample_bucket(20);
+        shared
+            .metrics
+            .keys
+            .extend([("arrow_up".into(), 3), ("arrow_left".into(), 2)]);
+        store.write_buckets(&[mouse_only, shared]).unwrap();
+        store.connection.execute(
+            "INSERT INTO bucket_metrics (granularity,bucket_start_utc,local_date,local_hour,key_presses)
+             VALUES ('day',0,'2026-10-20',0,6)",
+            [],
+        ).unwrap();
+
+        store.studies(create(20, 7), at(22)).unwrap();
+        let snapshot = store.studies(create(21, 7), at(22)).unwrap();
+        let [new, old] = &snapshot.experiments[..] else {
+            panic!()
+        };
+        assert_eq!(old.before.recorded_days, 1);
+        assert_eq!(old.before.key_presses, 0);
+        assert_eq!(old.before.arrows, 0);
+        assert_eq!(old.before.clicks, 4);
+        for window in [&old.after, &new.before] {
+            assert_eq!(window.recorded_days, 1);
+            assert_eq!(window.key_presses, 26);
+            assert_eq!(window.arrows, 5);
+            assert_eq!(window.shortcut_presses, 4);
+            assert_eq!(window.active_seconds, 9);
+            assert_eq!(window.distance_px, 1500.0);
+        }
+        assert_eq!(new.after.recorded_days, 0);
+        assert_eq!(new.after.arrows, 0);
+        assert_eq!(new.after.key_presses, 0);
     }
 
     #[test]

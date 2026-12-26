@@ -96,7 +96,16 @@ pub fn study_action(state: State<RuntimeState>, action: Action) -> Result<Studie
     }
     // Pin start/stop to persisted counters, including input since the last tick.
     let now = chrono::Local::now().fixed_offset();
-    if action.needs_flush() {
+    // A read may finalize an experiment at midnight and stop UI polling.
+    let pending_previous_day = {
+        let capture = lock(&state.capture);
+        capture.aggregation.has_unflushed_before(now.date_naive())
+            || capture
+                .retry_buckets
+                .iter()
+                .any(|bucket| bucket.local_date < now.date_naive())
+    };
+    if action.needs_flush() || pending_previous_day {
         crate::flush::flush_locked(&state)?;
     }
     let store = lock(&state.store);
